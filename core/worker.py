@@ -27,6 +27,8 @@ from .runtime_paths import RuntimePaths
 from .services import CancellationProbe, PersistenceService, ScanCancelled, ServiceBundle
 from .snapshots import build_scan_snapshot
 from .universe import resolve_scan_tickers
+from .scan_quality import ScanDataEvidence
+from .scan_decisions import ScanDecisionReport
 
 log = logging.getLogger("sovereign.worker")
 
@@ -106,6 +108,9 @@ class ScanResultPayload:
     metadata: Dict[str, Any] = field(default_factory=dict)
     context: Dict[str, Any] = field(default_factory=dict)
     regime_tracker: RegimeTracker | None = field(default=None, repr=False)
+    data_evidence: ScanDataEvidence | None = None
+    decision_report: ScanDecisionReport | None = None
+    paper_scan_id: str | None = None
 
 
 def _execution_context(job: ScanJob, tickers: list[str]) -> Dict[str, Any]:
@@ -171,6 +176,9 @@ def execute_scan_task(
                 scan_time=datetime.now(timezone.utc).isoformat(), candidates=candidates,
                 portfolio=portfolio, sector_rs=sector_rs,
                 regime_info=regime.__dict__.copy() if regime else None, config=job.config,
+                data_evidence=getattr(output, "data_evidence", None),
+                decision_report=getattr(output, "decision_report", None),
+                paper_scan_id=getattr(output, "paper_scan_id", None),
             )
             context["snapshot_schema_version"] = snapshot["schema_version"]
             payload = ScanResultPayload(
@@ -178,6 +186,9 @@ def execute_scan_task(
                 candidates=snapshot["candidates"], regime_info=snapshot["regime_info"],
                 sector_rs=snapshot["sector_rs"], metadata=metadata, context=context,
                 regime_tracker=deepcopy(tracker),
+                data_evidence=snapshot["data_evidence"],
+                decision_report=snapshot["decision_report"],
+                paper_scan_id=snapshot["paper_scan_id"],
             )
         finally:
             if owned_runtime is not None:

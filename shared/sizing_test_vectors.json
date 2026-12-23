@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0",
+  "vectors": [
+    {
+      "id": "long_unlevered_capital_bound",
+      "inputs": { "deployment_mode": "synthetic_replay", "bias": "LONG", "capital": "100000.00", "risk_pct": "1.00", "worst_modeled_entry": "1296.25", "modeled_stop_exit": "1287.55", "fee_schedule_version": "fee_schedule_test_v1", "margin_profile": null },
+      "expected": { "qty": 77, "planned_loss_excl_fees": "669.90", "estimated_round_trip_fee": "71.99", "required_capital": "99811.25", "binding_constraint": "CAPITAL", "status": "OK" }
+    },
+    {
+      "id": "long_unlevered_risk_bound",
+      "inputs": { "deployment_mode": "synthetic_replay", "bias": "LONG", "capital": "1000000.00", "risk_pct": "0.50", "worst_modeled_entry": "1296.25", "modeled_stop_exit": "1287.55", "fee_schedule_version": "fee_schedule_test_v1", "margin_profile": null },
+      "expected": { "qty": 548, "planned_loss_excl_fees": "4767.60", "estimated_round_trip_fee": "223.59", "required_capital": "710345.00", "binding_constraint": "RISK", "status": "OK" }
+    },
+    {
+      "id": "short_mis_20pct_sim",
+      "inputs": { "deployment_mode": "synthetic_replay", "bias": "SHORT", "capital": "100000.00", "risk_pct": "1.00", "worst_modeled_entry": "1498.50", "modeled_stop_exit": "1509.30", "fee_schedule_version": "fee_schedule_test_v1", "margin_profile": "MIS_20PCT_SIM" },
+      "expected": { "qty": 85, "planned_loss_excl_fees": "918.00", "estimated_round_trip_fee": "79.04", "required_capital": "25474.50", "binding_constraint": "RISK", "status": "OK" }
+    },
+    {
+      "id": "qty_zero_budget_too_small",
+      "inputs": { "deployment_mode": "synthetic_replay", "bias": "LONG", "capital": "5000.00", "risk_pct": "1.00", "worst_modeled_entry": "1296.25", "modeled_stop_exit": "1287.55", "fee_schedule_version": "fee_schedule_test_v1", "margin_profile": null },
+      "expected": { "qty": 0, "planned_loss_excl_fees": "0.00", "estimated_round_trip_fee": "0.00", "required_capital": "0.00", "binding_constraint": "RISK", "status": "OK" }
+    },
+    {
+      "id": "live_short_unverified_margin",
+      "inputs": { "deployment_mode": "live_monitored", "bias": "SHORT", "capital": "100000.00", "risk_pct": "1.00", "worst_modeled_entry": "1498.50", "modeled_stop_exit": "1509.30", "fee_schedule_version": "fee_schedule_test_v1", "margin_profile": null },
+      "expected": { "qty": null, "planned_loss_excl_fees": null, "estimated_round_trip_fee": null, "required_capital": null, "binding_constraint": null, "status": "QUANTITY_UNAVAILABLE_UNVERIFIED_SHORT_MARGIN" }
+    }
+  ]
+}

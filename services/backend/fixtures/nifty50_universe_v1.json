@@ -1,0 +1,85 @@
+{
+  "nifty50_2026_v1": {
+    "NSE_EQ_INE090A01021": {
+      "isin": "INE090A01021",
+      "symbol": "ICICIBANK",
+      "sector": "BANKING",
+      "reference_index": "NIFTY_BANK",
+      "tick_size": "0.05",
+      "effective_from": "2026-11-20",
+      "effective_to": "2026-11-20"
+    },
+    "NSE_EQ_INE009A01021": {
+      "isin": "INE009A01021",
+      "symbol": "INFY",
+      "sector": "IT",
+      "reference_index": "NIFTY_IT",
+      "tick_size": "0.05",
+      "effective_from": "2026-11-20",
+      "effective_to": "2026-11-20"
+    },
+    "NSE_EQ_INE040A01034": {
+      "isin": "INE040A01034",
+      "symbol": "HDFCBANK",
+      "sector": "BANKING",
+      "reference_index": "NIFTY_BANK",
+      "tick_size": "0.05",
+      "effective_from": "2026-11-20",
+      "effective_to": "2026-11-20"
+    },
+    "NSE_EQ_INE238A01034": {
+      "isin": "INE238A01034",
+      "symbol": "AXISBANK",
+      "sector": "BANKING",
+      "reference_index": "NIFTY_BANK",
+      "tick_size": "0.05",
+      "effective_from": "2026-11-20",
+      "effective_to": "2026-11-20"
+    },
+    "NSE_EQ_INE002A01018": {
+      "isin": "INE002A01018",
+      "symbol": "RELIANCE",
+      "sector": "ENERGY",
+      "reference_index": "NIFTY_50",
+      "tick_size": "0.05",
+      "effective_from": "2026-11-20",
+      "effective_to": "2026-11-20"
+    },
+    "NSE_EQ_INE467B01029": {
+      "isin": "INE467B01029",
+      "symbol": "TCS",
+      "sector": "IT",
+      "reference_index": "NIFTY_IT",
+      "tick_size": "0.05",
+      "effective_from": "2026-11-20",
+      "effective_to": "2026-11-20"
+    },
+    "NSE_EQ_INE030A01027": {
+      "isin": "INE030A01027",
+      "symbol": "HINDUNILVR",
+      "sector": "FMCG",
+      "reference_index": "NIFTY_50",
+      "tick_size": "0.05",
+      "effective_from": "2026-11-20",
+      "effective_to": "2026-11-20"
+    },
+    "NSE_EQ_INE397D01024": {
+      "isin": "INE397D01024",
+      "symbol": "BHARTIARTL",
+      "sector": "TELECOM",
+      "reference_index": "NIFTY_50",
+      "tick_size": "0.05",
+      "effective_from": "2026-11-20",
+      "effective_to": "2026-11-20"
+    },
+    "NSE_EQ_INE062A01020": {
+      "isin": "INE062A01020",
+      "symbol": "SBIN",
+      "sector": "BANKING",
+      "reference_index": "NIFTY_BANK",
+      "tick_size": "0.05",
+      "effective_from": "2026-11-20",
+      "effective_to": "2026-11-20"
+    }
+  }
+}

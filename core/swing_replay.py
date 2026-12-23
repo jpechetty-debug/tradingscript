@@ -53,7 +53,8 @@ def replay_swing(raw: dict[str, pd.DataFrame], config: SystemConfig,
                  warm_history: bool = False, exit_policy: ExitPolicy | None = None,
                  signal_provider: Callable[[dict[str, pd.DataFrame], pd.Timestamp, SystemConfig], Sequence[ReplaySignal]] | None = None,
                  entry_guard: Callable[[ReplaySignal, pd.Timestamp], str | None] | None = None,
-                 portfolio_limits: PortfolioLimits | None = None) -> ReplayResult:
+                 portfolio_limits: PortfolioLimits | None = None,
+                 members_at_close: Callable[[pd.Timestamp], set[str]] | None = None) -> ReplayResult:
     """No live state or calibration; limits apply to the actual simulated held book."""
     processed = prepared if prepared is not None else {ticker: add_indicators(frame, config) for ticker, frame in raw.items()}
     dates = raw[config.BENCHMARK].loc[start:end].index
@@ -120,10 +121,14 @@ def replay_swing(raw: dict[str, pd.DataFrame], config: SystemConfig,
             **pos["context"],
         ))
 
+    def session_frames(date: pd.Timestamp) -> dict[str, pd.DataFrame]:
+        members = members_at_close(date) if members_at_close is not None else None
+        return {ticker: frame.loc[frame.index <= date].iloc[-252:] for ticker, frame in processed.items()
+                if date in frame.index and (members is None or ticker == config.BENCHMARK or ticker in members)}
+
     def signals(date: pd.Timestamp, nav: float) -> list[ReplaySignal]:
         nonlocal correlation, context
-        frames = {t: f.loc[f.index <= date].iloc[-252:] for t, f in processed.items()
-                  if date in f.index}
+        frames = session_frames(date)
         if config.BENCHMARK not in frames:
             return []
         bench = frames[config.BENCHMARK].Close
@@ -160,7 +165,7 @@ def replay_swing(raw: dict[str, pd.DataFrame], config: SystemConfig,
         prior_dates = raw[config.BENCHMARK].index[raw[config.BENCHMARK].index < dates[0]]
         # The final prior close is classified by signals(); never count it twice.
         for prior_date in prior_dates[-max(2, config.REGIME_CONFIRM_BARS) - 1:-1]:
-            frames = {t: f.loc[:prior_date].iloc[-252:] for t, f in processed.items() if prior_date in f.index}
+            frames = session_frames(prior_date)
             sectors = compute_sector_rs(frames, frames[config.BENCHMARK].Close, config)
             classify_regime(frames, compute_breadth(frames, config), tracker, config, sector_rs=sectors)
         if len(prior_dates):

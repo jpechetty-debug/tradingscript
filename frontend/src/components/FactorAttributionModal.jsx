@@ -27,11 +27,11 @@ export default function FactorAttributionModal({ isOpen, onClose, tickerData }) 
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop drawer-mode" onClick={onClose}>
       <div 
         className="modal-content" 
         onClick={(e) => e.stopPropagation()}
-        style={{ maxWidth: '640px', maxHeight: '90vh', overflowY: 'auto' }}
+        style={{ overflowY: 'auto' }}
       >
         {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '20px' }}>

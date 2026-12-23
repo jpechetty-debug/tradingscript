@@ -27,6 +27,7 @@ class TradeFill(BaseModel):
     factors: dict[str, float]
     strategy_id: str = Field(default="LEGACY", min_length=1, max_length=128)
     signal_event_id: str | None = None
+    scan_event_id: str | None = Field(default=None, min_length=1, max_length=128)
     signal_time: str | None = None
     entry_min: float | None = Field(default=None, gt=0)
     entry_max: float | None = Field(default=None, gt=0)
@@ -71,6 +72,27 @@ class TradeLifecycle:
                                                  "fees_inr", "slippage_inr", "cost_basis")}
         with self.db.get_connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            signal = self.db.get_paper_event(fill.signal_event_id) if fill.signal_event_id else None
+            signal_payload = signal["payload"] if signal else {}
+            if fill.signal_event_id and (
+                signal is None or signal["event_type"] != "SIGNAL"
+                or str(signal_payload.get("ticker", "")).upper().removesuffix(".NS") != fill.ticker
+                or (signal_payload.get("strategy_version") or signal_payload.get("strategy_id")) != fill.strategy_id
+            ):
+                raise ValueError("Signal link must identify the same instrument and strategy")
+            scan_id = fill.scan_event_id or (signal_payload.get("scan_event_id") if fill.source == "SIMULATED" else None)
+            if scan_id is not None:
+                scan = self.db.get_paper_event(scan_id)
+                links = scan["payload"].get("signal_links") if scan and scan["event_type"] == "SCAN" else None
+                if not fill.signal_event_id or not isinstance(links, list) or not any(
+                    isinstance(link, dict) and link.get("signal_event_id") == fill.signal_event_id for link in links
+                ):
+                    raise ValueError("Scan link must identify an observation of the same signal")
+            metadata["scan_event_id"] = scan_id
+            payload["scan_event_id"] = scan_id
+            if (fill.source == "SIMULATED" and fill.signal_event_id
+                    and self.db.get_paper_event(f"fill:auto-paper:{fill.signal_event_id}") is not None):
+                raise ValueError("Signal already has an automatic paper fill")
             existing = conn.execute("SELECT * FROM executed_trades WHERE trade_id = ?",
                                     (fill.trade_id,)).fetchone()
             if existing is not None:
@@ -81,11 +103,6 @@ class TradeLifecycle:
                         or any(old_metadata.get(key, "UNKNOWN" if key == "cost_basis" else None) != value for key, value in metadata.items())):
                     raise ValueError("Trade ID already belongs to a different fill")
                 return dict(existing)
-            signal = self.db.get_paper_event(fill.signal_event_id) if fill.signal_event_id else None
-            if fill.signal_event_id and (signal is None or signal["event_type"] != "SIGNAL"
-                                          or signal["payload"]["ticker"] != fill.ticker
-                                          or signal["payload"]["strategy_version"] != fill.strategy_id):
-                raise ValueError("Signal link must identify the same instrument and strategy")
             if conn.execute("SELECT 1 FROM open_positions WHERE ticker IN (?, ?)",
                             (fill.ticker, f"{fill.ticker}.NS")).fetchone():
                 raise ValueError("Instrument already has an open position; close it before recording another fill")
@@ -101,7 +118,7 @@ class TradeLifecycle:
                          (json.dumps(payload), fill.ticker))
             if fill.source == "SIMULATED":
                 recorded = datetime.now(timezone.utc)
-                bounds = signal["payload"]["entry_bound"] if signal else [fill.entry_min, fill.entry_max]
+                bounds = signal_payload.get("entry_bound") or [fill.entry_min, fill.entry_max]
                 delay = (recorded - fill.entry_ts).total_seconds()
                 before_entry = bool(signal and datetime.fromisoformat(signal["recorded_at"]) <= fill.entry_ts)
                 self.db.append_paper_event(f"fill:{fill.trade_id}", "PAPER_FILL", {
@@ -149,6 +166,7 @@ class TradeLifecycle:
                 self.db.append_paper_event(f"exit:{trade_id}", "PAPER_EXIT", {
                     "trade_id": trade_id, "ticker": trade["ticker"], "strategy_version": trade["strategy_id"],
                     "signal_event_id": metadata.get("signal_event_id"), **exit_fill.model_dump(mode="json"),
+                    "scan_event_id": metadata.get("scan_event_id"),
                     "fill": exit_fill.exit_price, "stop": trade["stop_loss"], "target": trade["target"],
                     "fees": exit_fill.fees_inr, "slippage": exit_fill.slippage_inr,
                     "net_pnl": net, "realised_r": net / risk,

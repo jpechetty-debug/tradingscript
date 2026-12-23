@@ -300,7 +300,7 @@ def test_scan_service_scan_uses_injected_fetcher_and_dependencies(monkeypatch):
     monkeypatch.setattr(services, "classify_regime", lambda *args, **kwargs: regime)
     monkeypatch.setattr(services, "confidence_position_scale", lambda confidence: 0.8)
     monkeypatch.setattr(services, "passes_static_filters", lambda df, cfg: True)
-    monkeypatch.setattr(services, "optimize_portfolio", lambda results, cfg, corr: list(results))
+    monkeypatch.setattr(services, "optimize_portfolio", lambda results, cfg, corr, **_: list(results))
 
     def fake_score_ticker(**kwargs):
         score_calls.append(kwargs)

@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
+from .live_scan import configure_live_services
 from .runtime_components import RuntimeComponents, create_runtime_components
-from .services import PersistenceService, ServiceBundle, configure_services
+from .services import PersistenceService, ServiceBundle
 
 
 @dataclass(frozen=True)
@@ -23,7 +24,7 @@ def build_application_runtime(
     version: str,
     persistence: PersistenceService | None = None,
     component_factory: Callable[..., RuntimeComponents] = create_runtime_components,
-    service_factory: Callable[..., ServiceBundle] = configure_services,
+    service_factory: Callable[..., ServiceBundle] = configure_live_services,
 ) -> ApplicationRuntime:
     """Build the same live collaborators for every application surface."""
     resolved_persistence = persistence or PersistenceService()

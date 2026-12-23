@@ -27,6 +27,7 @@ from .config import SystemConfig, IST
 from .factors import FactorScores, compute_factors, true_volume_profile, get_regime_factor_weights, DEFAULT_WEIGHTS
 from .portfolio import compute_targets, calculate_kelly_size
 from .regime import MarketRegime, MarketRegimeType, compute_rs
+from .scan_decisions import SymbolTrace, exclude, record_gate
 from .universe import TICKER_TO_SECTOR, N_SECTORS
 from .swing import SwingPlan, completed_daily_bars, detect_swing_setup, swing_fill_size
 
@@ -722,20 +723,25 @@ def _check_data_and_liquidity(
     config: SystemConfig,
     is_open_position: bool,
     debug: bool,
+    trace: SymbolTrace | None = None,
 ) -> bool:
     if not is_open_position:
         ok, msg = passes_liquidity(row, config)
         if not ok:
             if debug:
                 log.debug("%s: LIQUIDITY — %s", ticker, msg)
+            exclude(trace, "liquidity", "LIQUIDITY_FLOOR", f"Average trading liquidity is below the minimum ({msg}).")
             return False
+    record_gate(trace, "liquidity", "bypassed" if is_open_position else "passed")
 
     ok, msg = passes_data_quality(row, ticker)
     if not ok:
         if debug:
             log.debug("%s: DATA_QUALITY — %s", ticker, msg)
+        exclude(trace, "data_quality", "INDICATOR_UNAVAILABLE", msg)
         return False
 
+    record_gate(trace, "data_quality")
     return True
 
 
@@ -751,10 +757,14 @@ def _check_direction_and_regime_gates(
     force_score: bool,
     is_open_position: bool,
     debug: bool,
+    trace: SymbolTrace | None = None,
 ) -> bool:
     if not force_score and not _regime_gate(ticker, direction, regime, row, close, ema20, ema200, is_open_position, debug):
+        exclude(trace, "regime", "REGIME_DIRECTION", f"The {regime.label} regime vetoed the {direction.lower()} setup.")
         return False
     if not _ema_gate(ticker, direction, config, close, ema200, is_open_position, debug):
+        exclude(trace, "regime", "EMA200_FILTER",
+                f"The {direction.lower()} setup failed the EMA200 filter (price {close:.2f}, EMA200 {ema200:.2f}).")
         return False
     return True
 
@@ -804,6 +814,7 @@ def score_candidate_pass1(
     now:          Optional[datetime] = None,
     is_open_position: bool = False,
     held_direction: Optional[str] = None,
+    trace: SymbolTrace | None = None,
 ) -> Optional[CandidateContext]:
     """
     Pass 1 of ticker scoring pipeline:
@@ -812,11 +823,12 @@ def score_candidate_pass1(
     """
     prep = _prepare_scoring_data(daily_df, bench, config, now, is_open_position, intraday, mtf_60m)
     if prep is None:
+        exclude(trace, "data_quality", "NO_SCORING_BARS", "No daily candles were available for scoring.")
         return None
     daily_df, bench, intraday, mtf_60m, row = prep
 
     # 1. Liquidity & Data-quality gates
-    if not _check_data_and_liquidity(row, ticker, config, is_open_position, debug):
+    if not _check_data_and_liquidity(row, ticker, config, is_open_position, debug, trace):
         return None
 
     # 2. Direction
@@ -826,12 +838,13 @@ def score_candidate_pass1(
         ticker, row, close, intraday, force_score, is_open_position, held_direction, debug
     )
     if direction is None:
+        exclude(trace, "regime", "NO_DIRECTION", "The directional rules found no eligible long or short setup.")
         return None
 
     ema20 = float(row["EMA_20"])
     ema200 = float(row["EMA_200"])
     if not _check_direction_and_regime_gates(
-        ticker, direction, regime, row, close, ema20, ema200, config, force_score, is_open_position, debug
+        ticker, direction, regime, row, close, ema20, ema200, config, force_score, is_open_position, debug, trace
     ):
         return None
 
@@ -840,6 +853,10 @@ def score_candidate_pass1(
         ticker, row, config, direction, session, intraday, now, force_score, is_open_position, no_intraday, debug
     )
     if trade_horizon is None:
+        if no_intraday:
+            exclude(trace, "regime", "INTRADAY_DISABLED", "This setup was intraday and the scan disabled intraday entries.")
+        else:
+            exclude(trace, "regime", "INTRADAY_CUTOFF", f"The setup reached the {config.INTRADAY_ENTRY_CUTOFF} IST entry cutoff.")
         return None
 
     # Regime-conditional weights / Swing plan
@@ -847,6 +864,10 @@ def score_candidate_pass1(
         daily_df, bench, config, trade_horizon, direction, is_open_position, factor_weights, regime.label
     )
     if not ok:
+        if direction != "LONG":
+            exclude(trace, "regime", "SWING_LONG_ONLY", "The active swing rules accept long setups only.")
+        else:
+            exclude(trace, "regime", "NO_SWING_SETUP", "The completed candles did not form a qualifying swing setup.")
         return None
 
     # Factor model
@@ -874,8 +895,12 @@ def score_candidate_pass1(
 
     # Counter-trend RS gate
     if not _check_counter_trend_rs(ticker, direction, regime, factors, is_open_position, config, debug):
+        exclude(trace, "regime", "COUNTER_TREND_RS",
+                f"Counter-trend relative strength {factors.rs:.3f} was below the minimum "
+                f"{getattr(config, 'MIN_COUNTER_TREND_RS', 0.70):.3f}.")
         return None
 
+    record_gate(trace, "regime")
     return CandidateContext(
         ticker=ticker,
         sector=sector,
@@ -998,6 +1023,7 @@ def _check_probability_gates(
     is_open_position: bool,
     allow_watchlist: bool,
     debug: bool,
+    trace: SymbolTrace | None = None,
 ) -> tuple[bool, bool]:
     ticker = candidate.ticker
     session = candidate.session
@@ -1019,6 +1045,8 @@ def _check_probability_gates(
         else:
             if debug:
                 log.debug("%s: prob %.2f < gate %.2f (open_pos=%s)", ticker, prob_win, min_prob, is_open_position)
+            exclude(trace, "scoring", "MODEL_SCORE_FLOOR",
+                    f"Model output {prob_win:.4f} was below the primary threshold {min_prob:.4f} and did not qualify for the watchlist.")
             return False, False
 
     # Held positions only need non-negative edge, mirroring PROB_HOLD_FLOOR hysteresis.
@@ -1026,6 +1054,7 @@ def _check_probability_gates(
     if exp_r < min_exp and not is_watchlist:
         if debug:
             log.debug("%s: E(R) %.3f < gate %.3f", ticker, exp_r, min_exp)
+        exclude(trace, "scoring", "EXPECTANCY_FLOOR", f"Estimated expectancy {exp_r:.3f}R was below the minimum {min_exp:.3f}R.")
         return False, False
 
     return True, is_watchlist
@@ -1109,6 +1138,7 @@ def score_candidate_pass2(
     debug: bool = False,
     no_intraday: bool = False,
     now: Optional[datetime] = None,
+    trace: SymbolTrace | None = None,
 ) -> Optional[TickerResult]:
     """
     Pass 2 of ticker scoring pipeline:
@@ -1157,12 +1187,13 @@ def score_candidate_pass2(
         candidate, targets, prob_win, close, config, capital_fraction
     )
     if sizing_result is None:
+        exclude(trace, "scoring", "ZERO_SWING_SIZE", "The swing risk and capital limits allowed zero shares.")
         return None
     shares, risk_inr, kelly_f, kurt_corr, exp_r = sizing_result
 
     # 9. Probability & expectancy gates
     passed, is_watchlist = _check_probability_gates(
-        candidate, prob_win, exp_r, config, is_open_position, allow_watchlist, debug
+        candidate, prob_win, exp_r, config, is_open_position, allow_watchlist, debug, trace
     )
     if not passed:
         return None
@@ -1287,7 +1318,8 @@ def score_candidate_pass2(
         is_watchlist=is_watchlist,
         is_held=is_open_position,
         strategy_id=candidate.swing_plan.strategy_id if candidate.swing_plan else "LEGACY",
-        signal_time=candidate.swing_plan.signal_time if candidate.swing_plan else "",
+        signal_time=(candidate.swing_plan.signal_time if candidate.swing_plan
+                     else daily_df.index[-1].isoformat() if isinstance(daily_df.index, pd.DatetimeIndex) else ""),
         entry_min=candidate.swing_plan.entry_min if candidate.swing_plan else 0.,
         entry_max=candidate.swing_plan.entry_max if candidate.swing_plan else 0.,
         probability_status="HEURISTIC_UNVALIDATED" if candidate.swing_plan else "UNVERIFIED",

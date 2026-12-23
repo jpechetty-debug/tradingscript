@@ -51,6 +51,7 @@ import pandas as pd
 from scipy.stats import kurtosis as _kurtosis
 
 from .config import SystemConfig
+from .scan_decisions import ScanTrace, exclude
 
 log = logging.getLogger("sovereign.portfolio")
 
@@ -356,6 +357,8 @@ def optimize_portfolio(
     candidates:  list,
     config:      SystemConfig,
     corr_matrix: Optional[pd.DataFrame] = None,
+    *,
+    trace: ScanTrace | None = None,
 ) -> list:
     """
     Select up to config.PORTFOLIO_SIZE tickers from candidates, subject to:
@@ -386,9 +389,18 @@ def optimize_portfolio(
 
     selected: list = []
     sector_counts: dict[str, int] = {}
+    budget_adjusted: set[str] = set()
+    ranks: dict[str, tuple[int, int]] = {}
+
+    def reject(candidate: object, code: str, reason: str) -> None:
+        if trace is not None:
+            exclude(trace.for_symbol(getattr(candidate, "ticker", "")), "portfolio", code, reason)
+
+    capacity_reason = f"Higher-priority candidates filled all {config.PORTFOLIO_SIZE} portfolio slots."
 
     # 1. Retain held candidates first (sorted by sharpe_rank desc)
     held_candidates.sort(key=lambda r: getattr(r, "sharpe_rank", 0.0), reverse=True)
+    held_count = len(held_candidates)
     if len(held_candidates) > config.PORTFOLIO_SIZE:
         log.warning(
             "Held positions (%d) exceed PORTFOLIO_SIZE (%d); capping to top %d by sharpe_rank.",
@@ -396,23 +408,30 @@ def optimize_portfolio(
             config.PORTFOLIO_SIZE,
             config.PORTFOLIO_SIZE,
         )
+        for candidate in held_candidates[config.PORTFOLIO_SIZE:]:
+            reject(candidate, "PORTFOLIO_CAPACITY", capacity_reason)
         held_candidates = held_candidates[:config.PORTFOLIO_SIZE]
 
-    for c in held_candidates:
+    for rank, c in enumerate(held_candidates, 1):
         selected.append(c)
         sector_counts[c.sector] = sector_counts.get(c.sector, 0) + 1
+        if trace is not None:
+            ranks[getattr(c, "ticker", "")] = (rank, held_count)
 
     # 2. Fill remaining capacity with new candidates
     remaining_slots = max(0, config.PORTFOLIO_SIZE - len(selected))
     if remaining_slots > 0:
         new_candidates.sort(key=lambda r: getattr(r, "sharpe_rank", 0.0), reverse=True)
-        for c in new_candidates:
+        for index, c in enumerate(new_candidates):
             if len(selected) >= config.PORTFOLIO_SIZE:
+                for remaining in new_candidates[index:]:
+                    reject(remaining, "PORTFOLIO_CAPACITY", capacity_reason)
                 break
 
             # Sector cap for new candidate
             if sector_counts.get(c.sector, 0) >= config.MAX_SECTOR_PICKS:
                 log.debug("Portfolio: %s sector cap hit (%s)", getattr(c, "ticker", ""), c.sector)
+                reject(c, "SECTOR_LIMIT", f"{c.sector or 'This sector'} already had {config.MAX_SECTOR_PICKS} portfolio picks.")
                 continue
 
             # Correlation filter against all currently selected (both held and new)
@@ -432,12 +451,20 @@ def optimize_portfolio(
                                     c_ticker, corr_val, config.MAX_CORR, s_ticker,
                                 )
                                 too_corr = True
+                                reject(c, "CORRELATION_LIMIT",
+                                       f"Correlation with {s_ticker} was {corr_val:.3f} in absolute terms, "
+                                       f"above the {config.MAX_CORR:.3f} limit.")
                                 break
                 if too_corr:
                     continue
 
             selected.append(c)
             sector_counts[c.sector] = sector_counts.get(c.sector, 0) + 1
+            if trace is not None:
+                ranks[getattr(c, "ticker", "")] = (index + 1, len(new_candidates))
+    elif trace is not None:
+        for candidate in new_candidates:
+            reject(candidate, "PORTFOLIO_CAPACITY", capacity_reason)
 
     # 3. Post-selection portfolio budget and capital invariant enforcement
     capital_limit = float(getattr(config, "CAPITAL_INR", 1_000_000.0))
@@ -473,9 +500,12 @@ def optimize_portfolio(
             # If scaling pushes a new candidate below 1 share, it is dropped; held positions are floored at 1 share
             if new_shares == 0 and not _is_held(c):
                 log.debug("Portfolio: %s dropped after scaling (shares < 1)", getattr(c, "ticker", ""))
+                reject(c, "PORTFOLIO_ZERO_SIZE", "Scaling to the portfolio capital and risk budgets left fewer than one share.")
                 continue
             new_shares = max(1 if _is_held(c) else 0, new_shares)
             if new_shares > 0:
+                if trace is not None and new_shares != old_shares:
+                    budget_adjusted.add(getattr(c, "ticker", ""))
                 if hasattr(c, "__dict__"):
                     c.shares = new_shares
                     c.risk_inr = round(new_shares * rps, 2)
@@ -492,6 +522,7 @@ def optimize_portfolio(
         new_indices = [i for i, c in enumerate(selected) if not _is_held(c)]
         lowest_idx = min(new_indices, key=lambda i: getattr(selected[i], "sharpe_rank", 0.0))
         dropped = selected.pop(lowest_idx)
+        reject(dropped, "PORTFOLIO_BUDGET", "Removed as the lowest-ranked new pick to enforce the portfolio capital and risk budgets.")
         log.warning(
             "Portfolio: trimmed new candidate %s (sharpe_rank=%.2f) to enforce capital/risk invariant.",
             getattr(dropped, "ticker", ""),
@@ -512,4 +543,20 @@ def optimize_portfolio(
             final_risk, max_risk_limit,
         )
 
+    if trace is not None:
+        for candidate in selected:
+            ticker = getattr(candidate, "ticker", "")
+            symbol = trace.for_symbol(ticker)
+            if symbol is None:
+                continue
+            rank, group_size = ranks[ticker]
+            if _is_held(candidate):
+                reason = f"Retained with existing-position priority, ranked {rank} of {group_size} eligible holdings."
+                code = "HELD_POSITION_PRIORITY"
+            else:
+                reason = f"Ranked {rank} of {group_size} new candidates by risk-adjusted score and passed the allocation checks."
+                code = "RANKED_SELECTION"
+            if ticker in budget_adjusted:
+                reason += " The portfolio budgets adjusted the position size."
+            symbol.finish("portfolio", code, reason, "selected")
     return selected

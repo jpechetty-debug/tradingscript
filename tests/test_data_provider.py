@@ -153,6 +153,9 @@ class TestFetchDailyBatch:
 
         assert set(first) == set(second) == {"RELIANCE.NS", "^NSEI"}
         assert download.call_count == 1
+        assert first["RELIANCE.NS"].attrs[provider.DAILY_SOURCE] == "yfinance"
+        assert second["RELIANCE.NS"].attrs[provider.DAILY_SOURCE] == "yfinance_cache"
+        assert second["RELIANCE.NS"].attrs[provider.DAILY_REQUESTED_AT] == first["RELIANCE.NS"].attrs[provider.DAILY_REQUESTED_AT]
 
     def test_missing_yfinance_symbol_is_negative_cached(self, tmp_path, monkeypatch):
         import core.data_provider as provider
@@ -295,6 +298,7 @@ class TestFetchDailyBatch:
             with patch("core.data_provider._yf_download_chunk", return_value=pd.DataFrame()) as mock_yf:
                 res = fetch_daily_batch(["RELIANCE.NS", "INFY.NS"], cfg)
                 assert "RELIANCE.NS" in res
+                assert res["RELIANCE.NS"].attrs["sovereign_daily_source"] == "fyers"
                 assert "INFY.NS" not in res
                 mock_yf.assert_called()
 

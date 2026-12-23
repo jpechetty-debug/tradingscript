@@ -90,7 +90,7 @@ def test_run_scan_preserves_regime_confirmation_across_calls(monkeypatch) -> Non
     monkeypatch.setattr(services, "add_indicators", lambda df, cfg: df)
     monkeypatch.setattr(services, "passes_static_filters", lambda df, cfg: True)
     monkeypatch.setattr(services, "score_ticker", lambda **kwargs: None)
-    monkeypatch.setattr(services, "optimize_portfolio", lambda results, cfg, corr: [])
+    monkeypatch.setattr(services, "optimize_portfolio", lambda results, cfg, corr, **_: [])
 
     tracker = RegimeTracker()
 
@@ -143,7 +143,7 @@ def test_run_scan_applies_regime_gate_and_confidence_sizing(monkeypatch) -> None
     monkeypatch.setattr(services, "add_indicators", lambda df, cfg: df)
     monkeypatch.setattr(services, "passes_static_filters", lambda df, cfg: True)
     monkeypatch.setattr(services, "score_ticker", _fake_score_ticker)
-    monkeypatch.setattr(services, "optimize_portfolio", lambda results, cfg, corr: [])
+    monkeypatch.setattr(services, "optimize_portfolio", lambda results, cfg, corr, **_: [])
 
     _, _, regime = svm.run_scan(
         config=config,
@@ -171,7 +171,7 @@ def test_run_scan_regime_override(monkeypatch) -> None:
     monkeypatch.setattr(services, "add_indicators", lambda d, c: d)
     monkeypatch.setattr(services, "passes_static_filters", lambda d, c: True)
     monkeypatch.setattr(services, "score_ticker", lambda **k: None)
-    monkeypatch.setattr(services, "optimize_portfolio", lambda r, c, m: [])
+    monkeypatch.setattr(services, "optimize_portfolio", lambda r, c, m, **_: [])
 
     # Override to PANIC
     _, _, regime = svm.run_scan(config=config, regime_override="PANIC")
@@ -196,7 +196,7 @@ def test_run_scan_respects_no_ema_filter(monkeypatch) -> None:
     monkeypatch.setattr(services, "add_indicators", lambda d, c: d)
     monkeypatch.setattr(services, "passes_static_filters", lambda d, c: True)
     monkeypatch.setattr(services, "score_ticker", _fake_score_ticker)
-    monkeypatch.setattr(services, "optimize_portfolio", lambda r, c, m: [])
+    monkeypatch.setattr(services, "optimize_portfolio", lambda r, c, m, **_: [])
 
     svm.run_scan(config=config, no_ema_filter=True, regime_override="TREND_UP")
     assert captured["config"].USE_EMA200_FILTER is False
@@ -218,7 +218,7 @@ def test_run_scan_respects_force_score(monkeypatch) -> None:
     monkeypatch.setattr(services, "add_indicators", lambda d, c: d)
     monkeypatch.setattr(services, "passes_static_filters", lambda d, c: True)
     monkeypatch.setattr(services, "score_ticker", _fake_score_ticker)
-    monkeypatch.setattr(services, "optimize_portfolio", lambda r, c, m: [])
+    monkeypatch.setattr(services, "optimize_portfolio", lambda r, c, m, **_: [])
 
     svm.run_scan(config=config, force_score=True, regime_override="TREND_UP")
     assert captured["force_score"] is True
@@ -242,7 +242,7 @@ def test_run_scan_session_lock(monkeypatch) -> None:
     monkeypatch.setattr(services, "add_indicators", lambda d, c: d)
     monkeypatch.setattr(services, "passes_static_filters", lambda d, c: True)
     monkeypatch.setattr(services, "score_ticker", lambda **k: None)
-    monkeypatch.setattr(services, "optimize_portfolio", lambda r, c, m: [])
+    monkeypatch.setattr(services, "optimize_portfolio", lambda r, c, m, **_: [])
 
     _, _, regime = svm.run_scan(config=config, regime_tracker=tracker)
     # Should still be TREND_UP because it's locked
@@ -264,7 +264,7 @@ def test_run_scan_sector_rs_recording(monkeypatch) -> None:
     monkeypatch.setattr(services, "compute_sector_rs", lambda p, b, c: {"IT": 0.08, "FIN": -0.02})
     monkeypatch.setattr(services, "passes_static_filters", lambda d, c: True)
     monkeypatch.setattr(services, "score_ticker", lambda **k: None)
-    monkeypatch.setattr(services, "optimize_portfolio", lambda r, c, m: [])
+    monkeypatch.setattr(services, "optimize_portfolio", lambda r, c, m, **_: [])
 
     _, _, regime = svm.run_scan(config=config)
     assert regime is not None
@@ -311,11 +311,11 @@ def test_run_scan_alert_integration(monkeypatch) -> None:
         vol_contract=False, rs_vs_nifty=0.05, near_52w=True,
         ema200_aligned=True, mtf_aligned=True, consec_days=3,
         poc=100.0, val=95.0, vah=105.0,
-        regime="TREND_UP", session="OPENING_RANGE"
+        regime="TREND_UP", session="OPENING_RANGE", trade_horizon="INTRADAY"
     )
 
     monkeypatch.setattr(services, "score_ticker", lambda **k: mock_result)
-    monkeypatch.setattr(services, "optimize_portfolio", lambda r, c, m: [mock_result])
+    monkeypatch.setattr(services, "optimize_portfolio", lambda r, c, m, **_: [mock_result])
 
     from core.regime import MarketRegime
     regime_obj = MarketRegime(
@@ -330,5 +330,9 @@ def test_run_scan_alert_integration(monkeypatch) -> None:
 
     assert alerter.called is True
     assert "UP" in alerter.regime_label
+    alerter.called = False
+    mock_result.trade_horizon = "SWING"
+    svm._send_alert([mock_result], regime_obj, config)
+    assert alerter.called is False
 
 

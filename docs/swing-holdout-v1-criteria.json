@@ -1,0 +1,8 @@
+{
+  "version": "SWING_V1_NIFTY500_HOLDOUT_1_CRITERIA_1",
+  "recorded_at_ist": "2026-11-29T11:25:27+05:30",
+  "holdout_plan_sha256": "9a55f0e329ed19941e02843c270831711c49e61a3f9986367f10c40459b1e342",
+  "minimum_closed_trades_per_arm": 100,
+  "maximum_daily_nav_drawdown": 0.05,
+  "variant_review_rule": "Both arms pass the sample and drawdown gates. The variant has positive after-cost net return and exceeds the baseline."
+}

@@ -67,9 +67,14 @@ def test_scan_does_not_convert_signals_to_fills_or_rewrite_book(tmp_path, monkey
     market_data.prepare_scan_data.return_value = prepared
     regime = MagicMock()
     regime.is_tradeable.return_value = True
+    regime.label = "TREND_UP"
     new = SimpleNamespace(ticker="NEW", direction="LONG", composite=.8,
                           prob_win=.7, expectancy_r=.5, rr_t1=2., shares=10,
-                          risk_inr=100., is_watchlist=False)
+                          risk_inr=100., is_watchlist=False, is_held=False,
+                          strategy_id="LEGACY", signal_time="2024-01-02T00:00:00",
+                          entry=110., stop=100., t1=130., time_stop_bars=10,
+                          regime=regime.label, probability_status="UNVERIFIED",
+                          factors=_make_dummy_candidate().factors)
     service = ScanService(version="test", persistence=persistence, data_service=market_data)
     service._recent_alerts = [{"NEW": .8}]
     monkeypatch.setattr(services, "compute_breadth", lambda *a: .7)
@@ -77,10 +82,12 @@ def test_scan_does_not_convert_signals_to_fills_or_rewrite_book(tmp_path, monkey
     monkeypatch.setattr(service, "_log_regime", lambda *a: None)
     monkeypatch.setattr(service, "_score_candidates", lambda **kw: ([new], 0.))
     monkeypatch.setattr(service, "_maybe_recalibrate_ic_weights", lambda **kw: None)
-    monkeypatch.setattr(services, "optimize_portfolio", lambda *a: [new])
+    monkeypatch.setattr(services, "optimize_portfolio", lambda *a, **_: [new])
     output = service.scan()
     assert output[1] == [new]
     assert persistence.load_open_positions() == before
+    assert persistence.db.count_executed_trades() == 0
+    assert [event["event_type"] for event in persistence.db.fetch_paper_events()] == ["SIGNAL", "SCAN"]
 
 
 def test_service_backtest_never_loads_live_calibration(tmp_path, monkeypatch):

@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .config import SystemConfig
+from .scan_decisions import ScanDecisionReport
+from .scan_quality import ScanDataEvidence
 
 SNAPSHOT_VERSION = 1
 
@@ -50,6 +52,9 @@ def build_scan_snapshot(
     sector_rs: dict[str, float],
     regime_info: dict[str, Any] | None,
     config: SystemConfig,
+    data_evidence: ScanDataEvidence | None = None,
+    decision_report: ScanDecisionReport | None = None,
+    paper_scan_id: str | None = None,
 ) -> dict[str, Any]:
     return {
         "schema_version": SNAPSHOT_VERSION,
@@ -58,6 +63,9 @@ def build_scan_snapshot(
         "portfolio": [format_ticker(item, config) for item in portfolio],
         "sector_rs": dict(sector_rs),
         "regime_info": regime_info,
+        "data_evidence": data_evidence,
+        "decision_report": decision_report,
+        "paper_scan_id": paper_scan_id,
     }
 
 

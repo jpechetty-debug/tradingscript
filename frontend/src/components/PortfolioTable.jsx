@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import ProbabilityEvidence, { StrategyEvidence } from './ProbabilityEvidence';
+import DailyCandleEvidence from './DailyCandleEvidence';
+import { DecisionReason } from './ScanDecisions';
 import { emptyScanState } from '../evidence';
 import { ShieldCheck, Crosshair, BarChart2, TrendingUp, TrendingDown, Clock, Zap } from 'lucide-react';
 
@@ -147,6 +149,7 @@ export default function PortfolioTable({ portfolio, onInspectFactors, emptyState
               <th>Entry Price</th>
               <th>Stop Loss</th>
               <th>Target 1</th>
+              <th>SL / E / T1</th>
               <th>Shares</th>
               <th>Allocated Risk</th>
             </tr>
@@ -175,6 +178,8 @@ export default function PortfolioTable({ portfolio, onInspectFactors, emptyState
                         {item.sector || 'NSE'}
                       </span>
                       <StrategyEvidence item={item} />
+                      <DailyCandleEvidence candle={item.daily_candle} />
+                      <DecisionReason decision={item.decision} />
                     </div>
                   </td>
                   <td>
@@ -255,6 +260,35 @@ export default function PortfolioTable({ portfolio, onInspectFactors, emptyState
                       ₹{item.t1?.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                     </div>
                     <span className="pct-pill-green">+{t1Pct}%</span>
+                  </td>
+                  <td>
+                    {(() => {
+                      const lo = Math.min(stop, entry, t1);
+                      const hi = Math.max(stop, entry, t1);
+                      const span = hi - lo;
+                      if (!Number.isFinite(span) || span <= 0) return <span className="mono" style={{ color: 'var(--text-faint)' }}>—</span>;
+                      const pos = (v) => Math.max(0, Math.min(100, ((v - lo) / span) * 100));
+                      const pStop = pos(stop);
+                      const pEntry = pos(entry);
+                      const pT1 = pos(t1);
+                      const riskLeft = Math.min(pStop, pEntry);
+                      const riskW = Math.abs(pEntry - pStop);
+                      const rewLeft = Math.min(pEntry, pT1);
+                      const rewW = Math.abs(pT1 - pEntry);
+                      return (
+                        <div className="rr-bar-wrap" title={`SL ${stop.toFixed(2)} · Entry ${entry.toFixed(2)} · T1 ${t1.toFixed(2)}`}>
+                          <div className="rr-bar-track">
+                            <span className="rr-bar-risk" style={{ left: `${riskLeft}%`, width: `${riskW}%` }} />
+                            <span className="rr-bar-reward" style={{ left: `${rewLeft}%`, width: `${rewW}%` }} />
+                            <span className="rr-bar-entry" style={{ left: `calc(${pEntry}% - 1px)` }} />
+                          </div>
+                          <div className="rr-bar-labels">
+                            <span>-{slPct}%</span>
+                            <span>+{t1Pct}%</span>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </td>
                   <td className="mono" style={{ fontWeight: '700' }}>
                     {item.shares?.toLocaleString('en-IN')}

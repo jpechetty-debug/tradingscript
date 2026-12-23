@@ -357,7 +357,10 @@ def test_cli_reads_existing_database_and_outputs_reports_without_rewrites(tmp_pa
     assert run.returncode == 0, run.stderr
     assert "NO_NEW_OBSERVATIONS" in run.stdout
     assert path.read_bytes() == before
-    assert {p.name for p in out.iterdir()} == {"report.json", "report.md", "scans.csv", "signals.csv", "trades.csv", "exceptions.csv", "market_dates.csv"}
+    assert {p.name for p in out.iterdir()} == {
+        "report.json", "report.md", "scans.csv", "signals.csv", "trades.csv", "exceptions.csv",
+        "market_dates.csv", "rejections.csv", "paper_sessions.csv",
+    }
     command[command.index("--db")+1] = str(tmp_path / "missing.db")
     failed = subprocess.run(command, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=30)
     assert failed.returncode != 0

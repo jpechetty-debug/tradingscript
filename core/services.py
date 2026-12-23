@@ -38,8 +38,11 @@ from .calibration import CalibrationService
 from .config import CONFIG, IST, MarketDataSettings, MarketRegimeType, SystemConfig, get_secret_value
 from .database import SqliteDatabase
 from .data_provider import fetch_daily_batch
+from .scan_decisions import ScanDecisionReport, ScanTrace, exclude, record_gate
+from .scan_quality import ScanDataEvidence, collect_data_evidence
 from .factors import DEFAULT_WEIGHTS, calibrate_ic_weights
 from .indicators import add_indicators
+from .leader_pullback import PullbackSignal
 from .portfolio import optimize_portfolio
 from .swing import completed_daily_bars
 from .regime import (
@@ -132,6 +135,8 @@ class PreparedScanData:
     bench_series: pd.Series
     sector_rs: dict[str, float]
     sector_ranks: dict[str, int]
+    data_evidence: ScanDataEvidence | None = None
+    data_exclusions: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -366,6 +371,7 @@ class MarketDataService:
             raise ValueError("No data fetched.")
 
         processed: dict[str, pd.DataFrame] = {}
+        data_exclusions: dict[str, tuple[str, str]] = {}
         ind_fail = 0
         started = time.monotonic()
         for ticker, df in raw_data.items():
@@ -374,10 +380,12 @@ class MarketDataService:
                     df = completed_daily_bars(df, config)
                     if df.empty:
                         ind_fail += 1
+                        data_exclusions[ticker] = ("NO_COMPLETED_CANDLES", "No completed daily candles were available.")
                         continue
                 processed[ticker] = add_indicators(df, config)
             except (KeyError, ValueError, TypeError, IndexError):
                 ind_fail += 1
+                data_exclusions[ticker] = ("INDICATOR_PREPARATION", "Daily candle indicator preparation failed.")
                 log.debug("Indicator error for %s.", ticker, exc_info=True)
 
         if metrics is not None:
@@ -393,8 +401,15 @@ class MarketDataService:
 
         bench_series = processed[bench_key]["Close"]
         if config.SWING_SETUP_ENABLED:
-            processed = {t: frame for t, frame in processed.items()
-                         if frame.index[-1] == bench_series.index[-1]}
+            if bench_series.empty:
+                raise ValueError(f"Benchmark {bench_key} has no completed indicator rows.")
+            for ticker, frame in list(processed.items()):
+                if frame.empty or frame.index[-1] != bench_series.index[-1]:
+                    data_exclusions[ticker] = (
+                        ("NO_INDICATOR_ROWS", "Indicator preparation left no usable daily rows.") if frame.empty
+                        else ("BENCHMARK_ALIGNMENT", "The latest completed candle did not match the benchmark session.")
+                    )
+                    del processed[ticker]
         sector_rs = compute_sector_rs(processed, bench_series, config)
         sector_ranks = _rank_sectors(sector_rs)
 
@@ -404,6 +419,8 @@ class MarketDataService:
             bench_series=bench_series,
             sector_rs=sector_rs,
             sector_ranks=sector_ranks,
+            data_evidence=collect_data_evidence(tickers, bench_key, raw_data, processed, datetime.now(IST)),
+            data_exclusions=data_exclusions,
         )
 
 
@@ -496,6 +513,9 @@ class ScanOutput(tuple):
     portfolio: list[TickerResult]
     regime: Optional[MarketRegime]
     sector_rs: dict[str, float]
+    data_evidence: ScanDataEvidence | None
+    decision_report: ScanDecisionReport | None
+    paper_scan_id: str | None
 
     def __new__(
         cls,
@@ -503,12 +523,18 @@ class ScanOutput(tuple):
         portfolio: list[TickerResult],
         regime: Optional[MarketRegime],
         sector_rs: Optional[dict[str, float]] = None,
+        data_evidence: ScanDataEvidence | None = None,
+        decision_report: ScanDecisionReport | None = None,
+        paper_scan_id: str | None = None,
     ) -> ScanOutput:
         instance = super().__new__(cls, (candidates, portfolio, regime))
         instance.candidates = candidates
         instance.portfolio = portfolio
         instance.regime = regime
         instance.sector_rs = dict(sector_rs) if sector_rs is not None else {}
+        instance.data_evidence = data_evidence
+        instance.decision_report = decision_report
+        instance.paper_scan_id = paper_scan_id
         return instance
 
 
@@ -535,6 +561,7 @@ def score_universe(
     min_bars: int = 50,
     cancel_requested: Optional[CancellationProbe] = None,
     now: Optional[datetime] = None,
+    trace: ScanTrace | None = None,
 ) -> list[TickerResult]:
     """
     Pure, shared candidate scoring pipeline across live scan and walk-forward backtest.
@@ -572,6 +599,12 @@ def score_universe(
         clean_ticker = ticker.replace(".NS", "")
         is_open = (ticker in open_pos) or (clean_ticker in open_pos)
         if not is_open and not passes_static_filters(df, config, min_bars=min_bars):
+            symbol = trace.for_symbol(ticker) if trace is not None else None
+            if len(df) < min_bars:
+                exclude(symbol, "data_quality", "MINIMUM_HISTORY", f"Only {len(df)} daily rows were available. At least {min_bars} are required.")
+            else:
+                exclude(symbol, "liquidity", "TURNOVER_FLOOR",
+                        f"Average daily turnover was below the ₹{config.ADV_TURNOVER_FLOOR:,.0f} minimum.")
             continue
         candidate_items.append((ticker, df))
 
@@ -602,6 +635,7 @@ def score_universe(
                 force_score=force_score,
                 is_open_position=is_open,
                 held_direction=held_dir,
+                trace=trace.for_symbol(ticker) if trace is not None else None,
                 now=now,
             )
             pass1_futures[fut] = ticker
@@ -612,12 +646,17 @@ def score_universe(
                     pending.cancel()
                 raise ScanCancelled("scan cancelled during candidate scoring")
             ticker = pass1_futures[fut]
+            symbol = trace.for_symbol(ticker) if trace is not None else None
             try:
                 cand = fut.result()
-                if cand is not None:
-                    if direction == "BOTH" or cand.direction == direction:
-                        pass1_candidates.append(cand)
+                if cand is None:
+                    exclude(symbol, "scoring", "NO_CANDIDATE", "The scoring pipeline returned no candidate.")
+                elif direction == "BOTH" or cand.direction == direction:
+                    pass1_candidates.append(cand)
+                else:
+                    exclude(symbol, "regime", "DIRECTION_FILTER", f"The scan was limited to {direction.lower()} setups.")
             except Exception as exc:
+                exclude(symbol, "scoring", "SCORING_ERROR", "Candidate evaluation failed. See the scan log for details.")
                 log.error("score_candidate_pass1 error for %s: %s", ticker, exc, exc_info=True)
 
     pass1_candidates.sort(key=lambda c: c.ticker)
@@ -639,6 +678,7 @@ def score_universe(
         _check_cancelled(cancel_requested)
         clean_ticker = cand.ticker.replace(".NS", "")
         is_open = (cand.ticker in open_pos) or (clean_ticker in open_pos)
+        symbol = trace.for_symbol(cand.ticker) if trace is not None else None
         try:
             res = score_candidate_pass2(
                 candidate=cand,
@@ -647,6 +687,7 @@ def score_universe(
                 allow_watchlist=allow_watchlist,
                 debug=debug,
                 now=now,
+                trace=symbol,
             )
             if res is not None:
                 if is_open:
@@ -660,7 +701,18 @@ def score_universe(
                     res.risk_inr = round(res.shares * abs(res.entry - res.stop), 2)
                 if direction == "BOTH" or res.direction == direction:
                     all_results.append(res)
+                    if symbol is not None and res.is_watchlist:
+                        symbol.finish("scoring", "WATCHLIST_ONLY",
+                                      "The model output qualified for the watchlist tier below the primary threshold.",
+                                      "watchlist")
+                    else:
+                        record_gate(symbol, "scoring")
+                else:
+                    exclude(symbol, "regime", "DIRECTION_FILTER", f"The scan was limited to {direction.lower()} setups.")
+            else:
+                exclude(symbol, "scoring", "NO_SCORE", "Scoring did not produce an eligible result.")
         except Exception as exc:
+            exclude(symbol, "scoring", "SCORING_ERROR", "Candidate scoring failed. See the scan log for details.")
             log.error("score_candidate_pass2 error for %s: %s", cand.ticker, exc, exc_info=True)
 
     return all_results
@@ -1086,6 +1138,7 @@ class ScoringPipelineService:
         no_intraday: bool = False,
         force_score: bool,
         cancel_requested: Optional[CancellationProbe] = None,
+        trace: ScanTrace | None = None,
     ) -> tuple[list[TickerResult], float]:
         started = time.monotonic()
         current_nav = self.resolve_current_nav()
@@ -1125,6 +1178,7 @@ class ScoringPipelineService:
             sector_ranks=prepared.sector_ranks,
             min_bars=50,
             cancel_requested=cancel_requested,
+            trace=trace,
         )
         elapsed = time.monotonic() - started
         log.debug("Scoring completed in %.3fs.", elapsed)
@@ -1213,7 +1267,11 @@ class ScanService:
         cancel_requested: Optional[CancellationProbe] = None,
         tickers: list[str] | None = None,
     ) -> tuple[list[TickerResult], list[TickerResult], Optional[MarketRegime]]:
+        from .paper_ledger import PaperLedger
+
         _check_cancelled(cancel_requested)
+        paper_db = getattr(self._persistence, "db", None)
+        paper_ledger = PaperLedger(paper_db) if paper_db is not None else None
         universe = resolve_scan_tickers(tickers, config.BENCHMARK)
         state = self._persistence.create_scan_state(config)
         metrics = ScanMetrics()
@@ -1245,6 +1303,14 @@ class ScanService:
 
         _check_cancelled(cancel_requested)
         self.last_sector_rs = dict(prepared.sector_rs)
+        trace = ScanTrace(universe)
+        for ticker in universe:
+            if ticker not in prepared.processed:
+                unknown_reason = (("NO_DAILY_DATA", "The data provider returned no daily candles.")
+                                  if ticker not in prepared.raw_data else
+                                  ("UNUSABLE_DAILY_DATA", "No daily candle history was usable for this scan."))
+                code, reason = getattr(prepared, "data_exclusions", {}).get(ticker, unknown_reason)
+                exclude(trace.for_symbol(ticker), "data_quality", code, reason)
         self._monitor_open_position_stops(prepared.processed, state)
 
         regime = self._determine_regime(
@@ -1259,16 +1325,25 @@ class ScanService:
 
         session = config.session_from_time()
         scoring_config = config if config.SWING_SETUP_ENABLED else self._apply_regime_probability_gate(config, regime, debug=debug)
+        market_date = None if prepared.bench_series.empty else str(prepared.bench_series.index[-1])
 
         metrics.record_regime(regime)
         self._log_regime(regime, config)
 
         if not regime.is_tradeable():
             log.warning("PANIC regime - no new positions.")
-            if config.SWING_SETUP_ENABLED:
-                from .paper_ledger import PaperLedger
-                PaperLedger(self._persistence.db).record_scan(str(prepared.bench_series.index[-1]), regime.label, 0, 0)
-            return ScanOutput([], [], regime, sector_rs=self.last_sector_rs)
+            for ticker in universe:
+                exclude(trace.for_symbol(ticker), "regime", "MARKET_REGIME_BLOCKED",
+                        f"The {regime.label} market regime stopped candidate scoring for this scan.")
+            _check_cancelled(cancel_requested)
+            paper_scan_id = None
+            if paper_ledger is not None:
+                paper_scan_id = paper_ledger.record_engine_scan(
+                    market_date, regime.label, [], [], config,
+                )["event_id"]
+            return ScanOutput([], [], regime, sector_rs=self.last_sector_rs,
+                              data_evidence=getattr(prepared, "data_evidence", None), decision_report=trace.report(),
+                              paper_scan_id=paper_scan_id)
 
         effective_config = scoring_config
         if no_ema_filter:
@@ -1284,6 +1359,7 @@ class ScanService:
             no_intraday=no_intraday,
             force_score=force_score,
             cancel_requested=cancel_requested,
+            trace=trace,
         )
 
         _check_cancelled(cancel_requested)
@@ -1306,7 +1382,7 @@ class ScanService:
         _check_cancelled(cancel_requested)
         corr_matrix = state.cache.corr_matrix(prepared.processed, config)
         portfolio_candidates = [r for r in all_results if not getattr(r, "is_watchlist", False)]
-        portfolio = optimize_portfolio(portfolio_candidates, config, corr_matrix)
+        portfolio = optimize_portfolio(portfolio_candidates, config, corr_matrix, trace=trace)
 
         metrics.record_portfolio(portfolio)
         metrics.emit_summary()
@@ -1325,37 +1401,41 @@ class ScanService:
             )
 
         if config.SWING_SETUP_ENABLED:
-            from .paper_ledger import PaperLedger
             from .swing_research import leadership_snapshot
             observations = leadership_snapshot(prepared.processed, config, prepared.bench_series.index[-1])
             for result in all_results:
                 result.research_context = observations.get(f"{result.ticker}.NS", {})
-            ledger = PaperLedger(self._persistence.db)
-            ledger.record_signals(all_results, portfolio, config)
-            ledger.record_scan(str(prepared.bench_series.index[-1]), regime.label, len(all_results), len(portfolio))
+        pullbacks = self._scan_leader_pullback(prepared, config)
+        _check_cancelled(cancel_requested)
+        paper_scan_id = None
+        if paper_ledger is not None:
+            paper_scan_id = paper_ledger.record_engine_scan(
+                market_date, regime.label, all_results, portfolio, effective_config, pullbacks=pullbacks,
+            )["event_id"]
+        return ScanOutput(all_results, portfolio, regime, sector_rs=self.last_sector_rs,
+                          data_evidence=getattr(prepared, "data_evidence", None), decision_report=trace.report(),
+                          paper_scan_id=paper_scan_id)
 
-        self._record_leader_pullback(prepared, config)
-        return ScanOutput(all_results, portfolio, regime, sector_rs=self.last_sector_rs)
-
-    def _record_leader_pullback(self, prepared: Any, config: SystemConfig) -> None:
+    def _scan_leader_pullback(self, prepared: PreparedScanData, config: SystemConfig) -> list[PullbackSignal]:
         """Paper-only research setup; never affects the live portfolio and never fails the scan."""
         if not config.LEADER_PULLBACK_ENABLED:
-            return
+            return []
         try:
             from .leader_pullback import scan_leader_pullback
-            from .paper_ledger import PaperLedger
-            from .swing import completed_daily_bars
             bench = completed_daily_bars(prepared.processed[config.BENCHMARK], config)
+            if bench.empty:
+                return []
             frames = {t: completed_daily_bars(df, config) for t, df in prepared.processed.items() if t != config.BENCHMARK}
             signals = scan_leader_pullback(frames, bench["Close"], bench.index[-1], capital=config.CAPITAL_INR)
             self.last_leader_pullback = signals
-            PaperLedger(self._persistence.db).record_pullback_signals(signals)
             log.info("LEADER_PULLBACK_V1 (paper only): %d signal(s)", len(signals))
             for s in signals:
                 log.info("  %s | close %.2f | stop -%.2f | %d sh | RS %.0f%% | RSI2 %.1f | %s",
                          s.ticker, s.close, s.stop_offset, s.shares, s.rs_percentile, s.rsi2, s.exit_rule)
+            return signals
         except Exception:
             log.warning("LEADER_PULLBACK_V1 scan failed", exc_info=True)
+            return []
 
     def run_calibration(self, calib_offset: int = 60) -> None:
         CalibrationService(self._persistence, calibrate_platt).run_platt(calib_offset)
@@ -1492,6 +1572,7 @@ class ScanService:
         no_intraday: bool = False,
         force_score: bool,
         cancel_requested: Optional[CancellationProbe] = None,
+        trace: ScanTrace | None = None,
     ) -> tuple[list[TickerResult], float]:
         self._sync_subservices()
         return self._scoring_pipeline.score_candidates(
@@ -1504,6 +1585,7 @@ class ScanService:
             no_intraday=no_intraday,
             force_score=force_score,
             cancel_requested=cancel_requested,
+            trace=trace,
         )
 
     def _resolve_current_nav(self) -> float:

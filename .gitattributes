@@ -1,1 +1,3 @@
 .agent/ export-ignore
+
+services/backend/fixtures/** text eol=lf

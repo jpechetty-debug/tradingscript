@@ -97,7 +97,7 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
 
     def _step() -> None:
         nonlocal last_portfolio, last_trade_count
-        results, portfolio, regime = run_scan(
+        scan_output = run_scan(
             config=config,
             debug=args.debug,
             no_intraday=args.no_intraday,
@@ -107,8 +107,9 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
             force_score=args.force_score,
             services=services,
         )
+        results, portfolio, regime = scan_output
         if not args.no_telegram and portfolio and regime:
-            _send_alert(portfolio, regime, config, services=services)
+            _send_alert(portfolio, regime, config, services=services, paper_scan_id=getattr(scan_output, "paper_scan_id", None))
 
         # Persist latest scan for FastAPI UI server through the shared serializer.
         try:
@@ -126,6 +127,9 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> None:
                     "confirmed": regime.confirmed,
                 } if regime else None,
                 config=config,
+                data_evidence=getattr(scan_output, "data_evidence", None),
+                decision_report=getattr(scan_output, "decision_report", None),
+                paper_scan_id=getattr(scan_output, "paper_scan_id", None),
             )
             write_json_atomic(target, payload)
         except (OSError, TypeError, ValueError, AttributeError) as exc:

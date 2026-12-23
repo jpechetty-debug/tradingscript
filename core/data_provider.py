@@ -28,12 +28,14 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Optional, Protocol
+from typing import Any, Callable, Optional, Protocol
 
 import pandas as pd
 import yfinance as yf
 
 from .config import IST, MarketDataSettings, SystemConfig, get_secret_value
+from .data_hygiene import drop_placeholder_bars
+from .scan_quality import DAILY_REQUESTED_AT, DAILY_SOURCE
 from .runtime_paths import RUNTIME_PATHS, ensure_runtime_dirs
 from .retry import (
     FYERS_BREAKER,
@@ -356,6 +358,8 @@ def fetch_single_ticker(
 def fetch_daily_batch(
     tickers: list[str],
     config: MarketDataConfig,
+    *,
+    accept_candle: Callable[[pd.DataFrame], bool] | None = None,
 ) -> dict[str, pd.DataFrame]:
     """
     Download daily OHLCV for *tickers* plus the benchmark symbol.
@@ -371,6 +375,7 @@ def fetch_daily_batch(
     ``{ticker: OHLCV_DataFrame}`` for every symbol successfully fetched.
     """
     out: dict[str, pd.DataFrame] = {}
+    earlier: dict[str, pd.DataFrame] = {}
     benchmark = str(_setting(config, "benchmark", "BENCHMARK"))
     max_workers = int(_setting(config, "max_workers", "MAX_WORKERS"))
     use_fyers = bool(_setting(config, "use_fyers", "USE_FYERS"))
@@ -387,21 +392,34 @@ def fetch_daily_batch(
     fyers_map[benchmark] = "NSE:NIFTY50-INDEX"
 
     # ── 1. Fyers path ─────────────────────────────────────────────────────────
+    fyers_symbols = all_symbols
+    if use_fyers and accept_candle is not None:
+        # Check the index first so an unavailable credential does not fan out
+        # hundreds of requests before the live scan can use the fallback.
+        requested_at = datetime.now(IST)
+        ticker, frame = fetch_single_ticker(benchmark, fyers_map[benchmark], config)
+        if frame is not None:
+            frame.attrs.update({DAILY_SOURCE: "fyers", DAILY_REQUESTED_AT: requested_at})
+            (out if accept_candle(frame) else earlier)[ticker] = frame
+        use_fyers = benchmark in out
+        fyers_symbols = [symbol for symbol in all_symbols if symbol != benchmark]
     if use_fyers:
+        requested_at = datetime.now(IST)
         log.info(
             "📡 Fyers download: %d symbols (parallel, workers=%d)…",
-            len(all_symbols), max_workers,
+            len(fyers_symbols), max_workers,
         )
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures: list[Future] = [
                 executor.submit(fetch_single_ticker, t, fyers_map[t], config)
-                for t in all_symbols
+                for t in fyers_symbols
             ]
             for future in futures:
                 try:
                     ticker, df = future.result()
                     if df is not None:
-                        out[ticker] = df
+                        df.attrs.update({DAILY_SOURCE: "fyers", DAILY_REQUESTED_AT: requested_at})
+                        (out if accept_candle is None or accept_candle(df) else earlier)[ticker] = df
                 except Exception:
                     # future.result() re-raises if the thread itself crashed —
                     # should not happen (fetch_single_ticker never raises), but
@@ -432,7 +450,12 @@ def fetch_daily_batch(
         for symbol in missing_symbols:
             cached = _load_cached_daily(symbol, daily_period, cache_ttl)
             if cached is not None:
-                out[symbol] = cached
+                cached.attrs[DAILY_SOURCE] = "yfinance_cache"
+                if accept_candle is None or accept_candle(cached):
+                    out[symbol] = cached
+                else:
+                    earlier[symbol] = cached
+                    uncached_symbols.append(symbol)
             elif _is_negative_cached(symbol, daily_period, negative_ttl):
                 log.debug("yfinance: skipping negative-cached symbol %s.", symbol)
             else:
@@ -445,6 +468,7 @@ def fetch_daily_batch(
 
         for i in range(0, len(uncached_symbols), chunk_size):
             chunk = uncached_symbols[i : i + chunk_size]
+            requested_at = datetime.now(IST)
 
             try:
                 raw: pd.DataFrame = guarded_call(
@@ -491,12 +515,14 @@ def fetch_daily_batch(
 
                     df.dropna(how="all", inplace=True)
                     df.columns = [c.title() for c in df.columns]
+                    df = drop_placeholder_bars(df)
 
                     if df.empty:
                         _store_negative_cache(t, daily_period)
-                        log.debug("yfinance: %s — empty after dropna.", t)
+                        log.debug("yfinance: %s — empty after dropna/placeholder removal.", t)
                         continue
 
+                    df.attrs.update({DAILY_SOURCE: "yfinance", DAILY_REQUESTED_AT: requested_at})
                     out[t] = df
                     _store_cached_daily(t, daily_period, df)
                     log.debug("yfinance OK: %s (%d bars).", t, len(df))
@@ -509,4 +535,4 @@ def fetch_daily_batch(
                     )
 
     log.info("yfinance: %d / %d symbols fetched.", len(out), len(all_symbols))
-    return out
+    return {**earlier, **out}

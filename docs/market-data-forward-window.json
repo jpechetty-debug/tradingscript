@@ -1,0 +1,10 @@
+{
+  "reserved_on_ist": "2026-11-26",
+  "start": "2026-11-27",
+  "end": "2026-12-31",
+  "universe": "NIFTY_500",
+  "benchmark": "^NSEI",
+  "membership_evidence": "Current official constituent CSV received before that session opens",
+  "price_evidence": "Official dated NSE cash bhavcopy and Nifty 50 index file received after the session closes and by 23:59 IST",
+  "purpose": "Prospective market data collection window for the frozen comparison. Verify coverage and corporate action handling before evaluating."
+}

@@ -56,3 +56,8 @@ scratch_universe.py
 tools/scratch/
 .codegraph/
 
+
+/apps/web/node_modules/
+/apps/web/.next/
+/apps/web/*.tsbuildinfo
+!/services/backend/fixtures/synthetic_sessions/*.jsonl

@@ -27,7 +27,7 @@ from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional
 
 import secrets
 from dotenv import load_dotenv
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Security
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response, Security
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import APIKeyHeader
@@ -43,8 +43,15 @@ import screener_v14_modular as svm
 from core.application import ApplicationRuntime, build_application_runtime
 from core.config import CONFIG, MarketRegimeType
 from core.dashboard_evidence import load_dashboard_evidence
+from core.news_review import load_cached_news_review, run_news_review
+from core.opening_checks import needs_open_check, opening_key, opening_views
+from core.paper_reconciliation import current_forward_paper_evidence, paper_release_for
 from core.regime import RegimeTracker
 from core.runtime_paths import RuntimePaths
+from core.scan_decisions import ScanDecisionReport, read_decision_report, symbol_key
+from core.scan_quality import (
+    ScanDataEvidence, read_data_evidence, recommendation_state, recommendations_available, scan_data_quality,
+)
 from core.scorer import TickerResult
 from core.services import PersistenceService, ScanCancelled
 from core.snapshots import build_scan_snapshot, format_ticker, write_json_atomic
@@ -193,6 +200,9 @@ class EngineState:
         self.last_candidates: List[Dict[str, Any]] = []
         self.last_regime_info: Optional[Dict[str, Any]] = None
         self.last_sector_rs: Dict[str, float] = {}
+        self.last_data_evidence: ScanDataEvidence | None = None
+        self.last_decision_report: ScanDecisionReport | None = None
+        self.last_paper_scan_id: str | None = None
         self.is_scanning: bool = False
         self.scan_error: Optional[str] = None
         self.is_killed: bool = False
@@ -209,6 +219,9 @@ class EngineState:
                 sector_rs=self.last_sector_rs,
                 regime_info=self.last_regime_info,
                 config=CONFIG,
+                data_evidence=self.last_data_evidence,
+                decision_report=self.last_decision_report,
+                paper_scan_id=self.last_paper_scan_id,
             )
             write_json_atomic(target, payload)
             log.info("Persisted latest scan snapshot to %s", target)
@@ -243,6 +256,9 @@ class EngineState:
             self.last_portfolio = portfolio
             self.last_sector_rs = data.get("sector_rs") or {}
             self.last_regime_info = data.get("regime_info")
+            self.last_data_evidence = read_data_evidence(data.get("data_evidence"))
+            self.last_decision_report = read_decision_report(data.get("decision_report"))
+            self.last_paper_scan_id = data.get("paper_scan_id")
             log.info("Re-hydrated EngineState from %s (%d candidates, %d portfolio)",
                      target, len(self.last_candidates), len(self.last_portfolio))
             return True
@@ -335,6 +351,14 @@ def _format_ticker_result(res: TickerResult) -> Dict[str, Any]:
 
 
 
+def _current_rows(rows: List[Dict[str, Any]], quality: Dict[str, Any],
+                  candles: Dict[str, Any]) -> List[Dict[str, Any]]:
+    if not recommendations_available(quality):
+        return []
+    return [row for row in rows
+            if candles.get(symbol_key(str(row.get("ticker", ""))), {}).get("status") == "CURRENT"]
+
+
 async def _run_scan_task_async(application: FastAPI | None = None, *, claimed: bool = False) -> None:
     application = application or app
     state: EngineState = application.state.engine
@@ -368,35 +392,58 @@ async def _run_scan_task_async(application: FastAPI | None = None, *, claimed: b
         if cancel_event.is_set() or state.is_killed:
             raise ScanCancelled("scan cancelled by emergency killswitch")
         candidates, portfolio, regime = scan_output[0], scan_output[1], scan_output[2]
+        next_data_evidence = getattr(scan_output, "data_evidence", None)
+        if regime is None and next_data_evidence is None:
+            raise ValueError("Scan could not determine a regime. Check provider data and benchmark availability.")
+        # Build the entire next snapshot before publishing any of it. Failed
+        # fetches/serialization must not timestamp an earlier regime as fresh.
+        next_candidates = [_format_ticker_result(c) for c in candidates]
+        next_portfolio = [_format_ticker_result(p) for p in portfolio]
+        next_decision_report = getattr(scan_output, "decision_report", None)
+        next_paper_scan_id = getattr(scan_output, "paper_scan_id", None)
+        next_sector_rs = getattr(scan_output, "sector_rs", None)
+        if next_sector_rs is None:
+            next_sector_rs = svm.get_last_sector_rs(services=runtime.services)
+        next_regime_info = {
+            "regime": regime.regime.value if isinstance(regime.regime, MarketRegimeType) else str(regime.regime),
+            "breadth": regime.breadth,
+            "adx_median": regime.adx_median,
+            "atr_ratio": regime.atr_ratio,
+            "confidence": regime.confidence,
+            "confidence_status": "HEURISTIC_UNVALIDATED",
+            "confirmed": regime.confirmed,
+            "breadth_delta": regime.breadth_delta,
+            "regime_locked": regime.regime_locked,
+            "sector_concentration": regime.sector_concentration,
+            "label": regime.label,
+            "strategy_hint": regime.strategy_hint(),
+            "is_tradeable": regime.is_tradeable(),
+        } if regime is not None else None
+        quality, candles = scan_data_quality(next_data_evidence, datetime.now(timezone.utc))
+        next_candidates = _current_rows(next_candidates, quality, candles)
+        next_portfolio = _current_rows(next_portfolio, quality, candles)
 
         async with state._lock:
+            if cancel_event.is_set() or state.is_killed:
+                raise ScanCancelled("scan cancelled by emergency killswitch")
             state.last_scan_time = datetime.now(timezone.utc).isoformat()
-            state.last_candidates = [_format_ticker_result(c) for c in candidates]
-            state.last_portfolio = [_format_ticker_result(p) for p in portfolio]
-            state.last_sector_rs = getattr(scan_output, "sector_rs", None) or svm.get_last_sector_rs(services=runtime.services)
-            if regime:
-                state.last_regime_info = {
-                    "regime": regime.regime.value if isinstance(regime.regime, MarketRegimeType) else str(regime.regime),
-                    "breadth": regime.breadth,
-                    "adx_median": regime.adx_median,
-                    "atr_ratio": regime.atr_ratio,
-                    "confidence": regime.confidence,
-                    "confirmed": regime.confirmed,
-                    "breadth_delta": regime.breadth_delta,
-                    "regime_locked": regime.regime_locked,
-                    "sector_concentration": regime.sector_concentration,
-                    "label": regime.label,
-                    "strategy_hint": regime.strategy_hint(),
-                    "is_tradeable": regime.is_tradeable(),
-                }
-            state.is_scanning = False
+            state.last_candidates = next_candidates
+            state.last_portfolio = next_portfolio
+            state.last_sector_rs = next_sector_rs
+            state.last_regime_info = next_regime_info
+            state.last_data_evidence = next_data_evidence
+            state.last_decision_report = next_decision_report
+            state.last_paper_scan_id = next_paper_scan_id
 
         # Route disk I/O off the event loop without holding the state lock
         await asyncio.to_thread(state.persist_state, persistence)
+        async with state._lock:
+            state.is_scanning = False
 
         await broadcaster.broadcast("scan_completed", {
-            "candidates_count": len(state.last_candidates),
-            "portfolio_count": len(state.last_portfolio),
+            "candidates_count": len(next_candidates),
+            "portfolio_count": sum(not needs_open_check(row) for row in next_portfolio),
+            "recommendation_state": recommendation_state(quality, any(not row.get("is_held") for row in next_portfolio)),
             "regime": state.last_regime_info,
         })
     except ScanCancelled as exc:
@@ -443,6 +490,11 @@ class OverrideRequest(BaseModel):
     regime: Optional[str] = Field(
         None, description="Regime type (PANIC, TREND_UP, TREND_DOWN, RANGE, EXPANSION) or null/CLEAR"
     )
+
+
+class NewsRefreshRequest(BaseModel):
+    tickers: Optional[List[str]] = Field(default=None, max_length=15)
+    include_surveillance: bool = True
 
 
 # --- API Routes ---
@@ -527,14 +579,28 @@ async def get_status(request: Request) -> Dict[str, Any]:
 
 
 @router.get("/api/scan", dependencies=[Depends(verify_api_key)])
-async def get_scan_results(request: Request) -> Dict[str, Any]:
+async def get_scan_results(request: Request, response: Response) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
     rg_settings = CONFIG.as_regime()
     phase = rg_settings.get_market_phase()
     mins_to_sq = rg_settings.minutes_to_squareoff()
     phase_val = phase.value if hasattr(phase, "value") else str(phase)
     cutoff_active = phase_val in ("INTRADAY_FREEZE", "SWING_CLOSING", "POST_MARKET")
-    async with request.app.state.engine._lock:
-        return {
+    state: EngineState = request.app.state.engine
+    async with state._lock:
+        now = datetime.now(timezone.utc)
+        quality, candles = scan_data_quality(state.last_data_evidence, now)
+        decisions = {decision["ticker"]: decision for decision in state.last_decision_report["symbols"]} if state.last_decision_report else {}
+        portfolio = _current_rows(state.last_portfolio, quality, candles)
+        candidates = _current_rows(state.last_candidates, quality, candles)
+        swing_rows = [row for row in state.last_portfolio if needs_open_check(row)]
+        scan_id = state.last_paper_scan_id
+
+        def annotate(row: Dict[str, Any]) -> Dict[str, Any]:
+            ticker = symbol_key(str(row.get("ticker", "")))
+            return {**row, "daily_candle": candles.get(ticker), "decision": decisions.get(ticker)}
+
+        payload = {
             "last_scan_time": request.app.state.engine.last_scan_time,
             "is_scanning": request.app.state.engine.is_scanning,
             "scan_error": request.app.state.engine.scan_error,
@@ -542,10 +608,43 @@ async def get_scan_results(request: Request) -> Dict[str, Any]:
             "minutes_to_squareoff": mins_to_sq,
             "intraday_cutoff_active": cutoff_active,
             "regime": request.app.state.engine.last_regime_info,
-            "portfolio": request.app.state.engine.last_portfolio,
-            "candidates_count": len(request.app.state.engine.last_candidates),
-            "candidates": request.app.state.engine.last_candidates,
+            "data_quality": quality,
+            "recommendation_state": recommendation_state(quality, any(not row.get("is_held") for row in portfolio)),
+            "decision_report": state.last_decision_report,
+            "paper_scan_id": scan_id,
         }
+    db = getattr(request.app.state.persistence, "db", None)
+    evidence = await asyncio.to_thread(current_forward_paper_evidence, getattr(db, "db_path", None), now)
+    checks = await asyncio.to_thread(opening_views, db, scan_id, now) if scan_id and swing_rows and db is not None else {}
+    current_keys = {opening_key(row) for row in portfolio}
+    checks = {
+        opening_key(row): checks.get(opening_key(row), {
+            "ticker": row["ticker"], "strategy_version": row.get("strategy_id"),
+            "state": "PLAN_UNAVAILABLE", "reason": "ENTRY_PLAN_UNAVAILABLE",
+            "entry_min": None, "entry_max": None, "stop": row.get("stop"), "target": row.get("t1"),
+        })
+        for row in swing_rows if opening_key(row) in checks or opening_key(row) in current_keys
+    }
+    for check in checks.values():
+        check["paper_release"] = paper_release_for(evidence, check)
+
+    def publishable(row: Dict[str, Any]) -> bool:
+        if not needs_open_check(row):
+            return True
+        check = checks.get(opening_key(row), {})
+        return (check.get("state") == "OPEN_IN_RANGE"
+                and check.get("paper_release", {}).get("state") == "PAPER_EVIDENCE_MET")
+
+    def annotate_open(row: Dict[str, Any]) -> Dict[str, Any]:
+        return {**annotate(row), "opening_check": checks.get(opening_key(row))} if needs_open_check(row) else annotate(row)
+
+    eligible_portfolio = [annotate_open(row) for row in portfolio if publishable(row)]
+    visible_candidates = [annotate_open(row) for row in candidates if opening_key(row) not in checks or publishable(row)]
+    if payload["recommendation_state"] == "PICKS_AVAILABLE" and not any(not row.get("is_held") for row in eligible_portfolio):
+        payload["recommendation_state"] = "NO_ACTIVE_PICKS"
+    visible_evidence = {key: value for key, value in evidence.items() if key != "by_policy"}
+    return {**payload, "portfolio": eligible_portfolio, "candidates_count": len(visible_candidates), "candidates": visible_candidates,
+            "opening_checks": list(checks.values()), "forward_paper_evidence": visible_evidence}
 
 
 @router.get("/api/evidence", dependencies=[Depends(verify_api_key)])
@@ -752,6 +851,60 @@ def get_trades(
     }
 
 
+@router.get("/api/news", dependencies=[Depends(verify_api_key)])
+def get_news_review(request: Request) -> Dict[str, Any]:
+    """Return the latest cached advisory NSE filings, headlines, and surveillance review."""
+    cached = load_cached_news_review(_persistence(request.app).paths)
+    if cached is None:
+        return {
+            "status": "UNAVAILABLE",
+            "advisory_only": True,
+            "summary": {
+                "checked": 0,
+                "review_count": 0,
+                "pass_count": 0,
+                "surveillance_flagged": 0,
+                "surveillance_unverified": 0,
+            },
+            "tickers": [],
+            "sector_headlines": {},
+        }
+    return cached
+
+
+@router.post("/api/news/refresh", dependencies=[Depends(verify_api_key)])
+async def refresh_news_review(
+    request: Request,
+    req: Optional[NewsRefreshRequest] = None,
+) -> Dict[str, Any]:
+    """Refresh advisory NSE filings/news and surveillance without altering scans or scores."""
+    persistence = _persistence(request.app)
+    if req and req.tickers:
+        tickers = list(req.tickers)
+        include_surv = req.include_surveillance
+    else:
+        include_surv = req.include_surveillance if req else True
+        async with request.app.state.engine._lock:
+            tickers = [
+                str(row["ticker"])
+                for row in [*request.app.state.engine.last_portfolio, *request.app.state.engine.last_candidates]
+                if isinstance(row, dict) and row.get("ticker")
+            ]
+    if not tickers:
+        raise HTTPException(status_code=400, detail="No tickers provided and no cached scan picks available.")
+    try:
+        return await asyncio.to_thread(
+            run_news_review,
+            tickers,
+            paths=persistence.paths,
+            include_surveillance=include_surv,
+            max_stocks=15,
+            persist=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/api/config", dependencies=[Depends(verify_api_key)])
 def get_config() -> Dict[str, Any]:
     rg = CONFIG.as_regime()
@@ -801,7 +954,7 @@ def create_app(*, paths: RuntimePaths | None = None,
     origins += [value.strip() for value in os.environ.get("CORS_ORIGINS", "").split(",") if value.strip()]
     application.add_middleware(CORSMiddleware, allow_origins=list(dict.fromkeys(origins)),
                                allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
-    limits = {"trigger_scan": "5/minute", "set_regime_override": "10/minute"}
+    limits = {"trigger_scan": "5/minute", "set_regime_override": "10/minute", "refresh_news_review": "2/minute"}
     for route in router.routes:
         if isinstance(route, APIRoute):
             endpoint = limiter.limit(limits[route.name])(route.endpoint) if route.name in limits else route.endpoint

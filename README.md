@@ -11,6 +11,8 @@ Sovereign Engine is a modular, high-performance quantitative screener and tradin
 
 The execution ledger accepts explicit fill events; it does not submit broker orders. Current performance evidence does not establish a profitable live strategy.
 
+The [Nifty 50 intraday replay terminal](docs/intraday-replay.md) runs private synthetic ORB sessions with a PostgreSQL audit ledger. Its guide covers the six PRD milestones, local startup, fixture provenance and release gates.
+
 ---
 
 ## 🚀 Key Architectural Pillars
@@ -73,11 +75,19 @@ The prespecified development-only grid covers breakout lookbacks 15/20/25, relat
 
 Audit local inputs with `python scripts/audit_research_coverage.py --feeds FEED_DIRECTORY --out PATH`. It exports daily membership/price coverage, row-level ingestion diagnostics and unavailable intervals. See the [coverage audit and saved-input findings](docs/coverage-audit-2026-10-20.md); missing or stale evidence does not become trading permission.
 
+Run `python scripts/compare_swing_holdout.py` to audit local data for the frozen swing comparison. Supply `--bundle PATH` with dated Nifty 500 membership and OHLCV to evaluate both arms on the same sessions and costs. [Holdout plan and input format](docs/swing-holdout.md)
+
+The NSE market data capture task collects pre-open Nifty 500 membership and closing price files independently of scans. It retains source and receipt evidence and reports missing bars by session and instrument. [Capture and recovery commands](docs/market-data-capture.md)
+
+Live scans require a usable benchmark candle for the latest completed NSE session and score only stocks with usable candles for that session. The dashboard and `GET /api/scan` distinguish **Data unavailable**, **Partial coverage**, and **No setup**. The API rechecks saved recommendations against the exchange session on each request.
+
 The dashboard labels heuristic and unverified model outputs, strategy identity, snapshot age, failed refreshes and saved historical feed gaps. See [dashboard evidence status and verification](docs/dashboard-evidence-2026-10-20.md).
 
 Worker jobs now preserve requested tickers, configuration, runtime paths, scan options and provenance across local/process dispatch. See the [worker contract and execution checks](docs/worker-contract-2026-10-21.md).
 
 Generate daily paper-journal reconciliation with `python scripts/reconcile_paper_trading.py --date YYYY-MM-DD`. It reports observed signals, linked fills/exits, missing costs and timing exceptions in Markdown, JSON and CSV. See [daily paper reconciliation](docs/paper-reconciliation-2026-10-21.md).
+
+The scheduled NSE capture task advances next-open swing fills or rejections and records modeled exits and costs. Each trade carries its originating scan and signal IDs. [Automatic paper outcomes](docs/paper-trading-ledger.md#automatic-next-open-paper-outcomes)
 
 `python scripts/research_v2.py --model SECTOR` runs the separate sector-leadership model; `--model PEAD` evaluates earnings surprises against consensus observed before the announcement. `--mode replay` uses the existing cash/risk book with next-session surveillance checks. Missing index, mapping, surveillance or earnings feeds produce explicit rejections. Delivery and regime gates are optional individual experiments; no new policy is activated in application scans. See [V2 commands and timestamped feed schemas](docs/swing-v2.md) and [the separate V2 protocol](docs/swing-v2-protocol.json). The current snapshot cannot establish V2 profitability without the required genuine data.
 

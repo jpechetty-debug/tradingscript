@@ -1,0 +1,12 @@
+**
+!apps/
+!apps/web/
+!apps/web/**
+apps/web/node_modules
+apps/web/.next
+!services/
+!services/backend/
+!services/backend/**
+services/backend/**/__pycache__
+!shared/
+!shared/**

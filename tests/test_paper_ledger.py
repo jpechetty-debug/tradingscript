@@ -11,10 +11,11 @@ import pandas as pd
 import pytest
 
 import server
-from core.config import CONFIG
+from core.config import CONFIG, IST
 from core.database import SqliteDatabase
 from core.factors import FactorScores
 from core.paper_ledger import PaperLedger
+from core.paper_reconciliation import reconcile_paper_day
 from core.runtime_paths import RuntimePaths
 from core.regime import MarketRegime
 from core.config import MarketRegimeType
@@ -146,6 +147,86 @@ def test_invalid_signal_link_cannot_create_position(tmp_path):
     with pytest.raises(ValueError, match="Signal link"):
         TradeLifecycle(db).register(fill(signal_event_id="missing"))
     assert db.count_executed_trades() == 0 and db.fetch_paper_events() == []
+
+
+def test_scan_to_fill_exit_report_preserves_repeated_selection_and_unfilled_signals(tmp_path):
+    db = SqliteDatabase(tmp_path / "state.db")
+    ledger = PaperLedger(db)
+    lifecycle = TradeLifecycle(db)
+    day = datetime.now(IST).date()
+    setup = signal()
+    setup.signal_time = day.isoformat()
+    pending = signal()
+    pending.ticker, pending.signal_time = "PENDING", day.isoformat()
+    cfg = replace(CONFIG, SWING_SETUP_ENABLED=True)
+    first = ledger.record_engine_scan(day.isoformat(), "TREND_UP", [setup], [], cfg)
+    second = ledger.record_engine_scan(day.isoformat(), "TREND_UP", [setup, pending], [setup, pending], cfg)
+    zero = ledger.record_engine_scan(day.isoformat(), "PANIC", [], [], cfg)
+    signal_id = first["payload"]["signal_links"][0]["signal_event_id"]
+    assert second["payload"]["signal_links"][0]["signal_event_id"] == signal_id
+    assert not db.get_paper_event(signal_id)["payload"]["selected"]
+
+    request = dict(strategy_id=setup.strategy_id, signal_event_id=signal_id, entry_ts=datetime.now(timezone.utc),
+                   fees_inr=.5, slippage_inr=0., cost_basis="MODELED")
+    with pytest.raises(ValueError, match="Scan link"):
+        lifecycle.register(fill(**request, scan_event_id=zero["event_id"]))
+    assert db.count_executed_trades() == 0
+    entered = fill(**request, scan_event_id=second["event_id"])
+    assert lifecycle.register(entered) == lifecycle.register(entered)
+    exit_trade = TradeExit(exit_price=103., exit_ts=datetime.now(timezone.utc), costs=2., exit_reason="TIME",
+                           fees_inr=1., slippage_inr=.5, cost_basis="MODELED")
+    assert lifecycle.close("paper-1", exit_trade) == lifecycle.close("paper-1", exit_trade)
+
+    report = reconcile_paper_day(db.db_path, day)
+    scans = {scan["event_id"]: scan for scan in report["scans"]}
+    assert scans[zero["event_id"]]["link_status"] == "LINKED"
+    assert scans[zero["event_id"]]["zero_signal_observation"]
+    assert scans[second["event_id"]]["paper_trade_ids"] == ["paper-1"]
+    assert scans[second["event_id"]]["fill_event_ids"] == ["fill:paper-1"]
+    assert scans[second["event_id"]]["exit_event_ids"] == ["exit:paper-1"]
+    assert scans[second["event_id"]]["selected_without_fill_ids"] == [
+        second["payload"]["signal_links"][1]["signal_event_id"],
+    ]
+    assert scans[first["event_id"]]["paper_trade_ids"] == []
+    assert report["summary"]["exception_counts"] == {"SELECTED_SIGNAL_WITHOUT_FILL": 1}
+    trade = report["trades"][0]
+    assert trade["origin_scan_event_id"] == first["event_id"]
+    assert trade["scan_event_id"] == second["event_id"] and trade["valid_scan_link"]
+    assert (trade["entry_fees_inr"], trade["exit_fees_inr"], trade["computed_net_pnl_inr"]) == (.5, 1., 28.)
+
+
+def test_origin_defaults_on_fill_and_incomplete_costs_stay_visible(tmp_path):
+    db = SqliteDatabase(tmp_path / "state.db")
+    setup = signal()
+    day = datetime.now(IST).date()
+    setup.signal_time = day.isoformat()
+    scan = PaperLedger(db).record_engine_scan(day.isoformat(), "TREND_UP", [setup], [setup], CONFIG)
+    fill_request = fill(strategy_id=setup.strategy_id, signal_event_id=scan["payload"]["signal_links"][0]["signal_event_id"],
+                        entry_ts=datetime.now(timezone.utc))
+    lifecycle = TradeLifecycle(db)
+    stored = lifecycle.register(fill_request)
+    assert lifecycle.register(fill_request) == stored
+    assert json.loads(stored["execution_metadata"])["scan_event_id"] == scan["event_id"]
+    report = reconcile_paper_day(db.db_path, day)
+    assert report["trades"][0]["scan_event_id"] == scan["event_id"]
+    assert report["trades"][0]["entry_fees_inr"] is None
+    assert "MISSING_ENTRY_FEES" in report["summary"]["exception_counts"]
+
+
+def test_paper_scan_rolls_back_if_link_write_fails(tmp_path, monkeypatch):
+    db = SqliteDatabase(tmp_path / "state.db")
+    append = db.append_paper_event
+
+    def fail_scan(event_id, event_type, payload):
+        if event_type == "SCAN":
+            raise OSError("disk error")
+        return append(event_id, event_type, payload)
+
+    monkeypatch.setattr(db, "append_paper_event", fail_scan)
+    setup = signal()
+    with pytest.raises(OSError, match="disk error"):
+        PaperLedger(db).record_engine_scan("2026-10-01", "TREND_UP", [setup], [setup], CONFIG)
+    assert db.fetch_paper_events() == []
 
 
 def test_swing_scan_records_signals_without_creating_fills(tmp_path, monkeypatch):

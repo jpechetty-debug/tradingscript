@@ -26,17 +26,21 @@ continue to work without modification.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 from core.backtest import WalkForwardResult
 from core.config import CONFIG, SystemConfig
+from core.live_scan import LiveDataUnavailable, unavailable_scan
+from core.live_scan import configure_live_services as configure_services
+from core.opening_checks import opening_views
+from core.paper_ledger import paper_scan_scope
+from core.paper_reconciliation import current_forward_paper_evidence, paper_release_for
 from core.regime import MarketRegime, RegimeTracker
 from core.runtime_paths import RUNTIME_PATHS, ensure_runtime_dirs
+from core.scan_decisions import symbol_key
 from core.scorer import TickerResult
-from core.services import (
-    ServiceBundle,         # re-exported for backward compat
-    configure_services,    # re-exported for backward compat
-)
+from core.services import ScanCancelled, ServiceBundle
 from core.telemetry import setup_logging
 
 try:
@@ -98,17 +102,25 @@ def run_scan(
     ``tickers=None`` retains the default universe; explicit lists restrict candidates.
     """
     bundle = _resolve_services(services)
-    return bundle.scan_service.scan(
-        config=config,
-        debug=debug,
-        regime_tracker=regime_tracker,
-        regime_override=regime_override,
-        no_ema_filter=no_ema_filter,
-        no_intraday=no_intraday,
-        force_score=force_score,
-        cancel_requested=cancel_requested,
-        tickers=tickers,
-    )
+    try:
+        with paper_scan_scope(tickers, regime_override=regime_override, no_ema_filter=no_ema_filter,
+                              effective_no_intraday=no_intraday or not config.INTRADAY_ENABLED, force_score=force_score):
+            return bundle.scan_service.scan(
+                config=config,
+                debug=debug,
+                regime_tracker=regime_tracker,
+                regime_override=regime_override,
+                no_ema_filter=no_ema_filter,
+                no_intraday=no_intraday,
+                force_score=force_score,
+                cancel_requested=cancel_requested,
+                tickers=tickers,
+            )
+    except LiveDataUnavailable as exc:
+        if cancel_requested is not None and cancel_requested():
+            raise ScanCancelled("Scan cancelled before recording unavailable data") from exc
+        log.warning("Live recommendations unavailable: %s", exc)
+        return unavailable_scan(exc, bundle, config)
 
 
 def get_last_sector_rs(services: Optional[ServiceBundle] = None) -> dict[str, float]:
@@ -122,9 +134,24 @@ def _send_alert(
     regime: MarketRegime,
     config: SystemConfig,
     services: Optional[ServiceBundle] = None,
+    *,
+    paper_scan_id: str | None = None,
 ) -> None:
     bundle = _resolve_services(services)
-    bundle.alert_service.send_portfolio_summary(portfolio, regime, config)
+    swing = [row for row in portfolio if row.trade_horizon == "SWING" and not row.is_held]
+    if swing:
+        eligible = set()
+        if paper_scan_id:
+            now = datetime.now(timezone.utc)
+            db = bundle.persistence.db
+            checks = opening_views(db, paper_scan_id, now)
+            evidence = current_forward_paper_evidence(db.db_path, now)
+            eligible = {key for key, check in checks.items() if check["state"] == "OPEN_IN_RANGE"
+                        and paper_release_for(evidence, check)["state"] == "PAPER_EVIDENCE_MET"}
+        portfolio = [row for row in portfolio if row.trade_horizon != "SWING" or row.is_held
+                     or (symbol_key(row.ticker), row.strategy_id) in eligible]
+    if portfolio:
+        bundle.alert_service.send_portfolio_summary(portfolio, regime, config)
 
 
 def run_calibration(*, services: Optional[ServiceBundle] = None) -> None:

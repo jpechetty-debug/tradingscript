@@ -1,0 +1,62 @@
+name: nifty-replay
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: nifty50
+      POSTGRES_PASSWORD: ${REPLAY_DB_PASSWORD:-local-replay-db}
+    volumes:
+      - replay-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d nifty50"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  migrate:
+    build:
+      context: .
+      dockerfile: services/backend/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://postgres:${REPLAY_DB_PASSWORD:-local-replay-db}@postgres/nifty50
+      REPLAY_APP_DB_PASSWORD: ${REPLAY_APP_DB_PASSWORD:-local-replay-app}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python","-m","services.backend.migrate"]
+  backend:
+    build:
+      context: .
+      dockerfile: services/backend/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://replay_app:${REPLAY_APP_DB_PASSWORD:-local-replay-app}@postgres/nifty50
+      APP_ENV: ${APP_ENV:-local}
+      SESSION_SECRET: ${SESSION_SECRET:-local-dev-change-me}
+      DEPLOYMENT_MODE: ${DEPLOYMENT_MODE:-synthetic_replay}
+      EXTERNAL_SHARING_ENABLED: ${EXTERNAL_SHARING_ENABLED:-false}
+      LIVE_FEED_ENABLED: ${LIVE_FEED_ENABLED:-false}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.28.0.0/24,127.0.0.1/32}
+      LOGIN_RATE_LIMIT: ${LOGIN_RATE_LIMIT:-5/minute}
+      LOCAL_OWNER_EMAIL: ${LOCAL_OWNER_EMAIL:-trader@local.dev}
+      LOCAL_OWNER_PASSWORD: ${LOCAL_OWNER_PASSWORD:-localdevpass}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+  proxy:
+    image: caddy:2-alpine
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on: [backend, web]
+volumes:
+  replay-db:
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

@@ -1,8 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyScanState, fetchResource, probabilityEvidence, snapshotFreshness } from '../src/evidence.js';
+import { emptyScanState, fetchResource, probabilityEvidence, regimeConfidenceEvidence, requestScan, snapshotFreshness } from '../src/evidence.js';
 
 const now = Date.parse('2026-10-20T10:00:00Z');
+
+test('regime strength is a score even when probability-like metadata is supplied', () => {
+  assert.deepEqual(regimeConfidenceEvidence({ confidence: .88, confidence_status: 'HEURISTIC_UNVALIDATED' }),
+    { text: '0.88', label: 'Heuristic · unvalidated' });
+  for (const confidence_status of [undefined, 'CALIBRATED', 'UNKNOWN']) {
+    assert.deepEqual(regimeConfidenceEvidence({ confidence: .88, confidence_status }),
+      { text: '0.88', label: 'Unverified regime score' });
+  }
+  for (const confidence of [undefined, null, NaN, Infinity, '0.88', -1, 1.1]) {
+    assert.equal(regimeConfidenceEvidence({ confidence }).text, 'Unavailable');
+  }
+});
+
+test('scan requests require an accepted acknowledgement and surface all HTTP failures', async () => {
+  const headers = { 'X-API-Key': 'test-only' };
+  const signal = new AbortController().signal;
+  for (const status of ['triggered', 'already_running']) {
+    const result = await requestScan(headers, signal, async (url, options) => {
+      assert.equal(url, '/api/scan/trigger');
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers, headers);
+      assert.equal(options.signal, signal);
+      return { ok: true, json: async () => ({ status }) };
+    });
+    assert.equal(result.status, status);
+  }
+  for (const status of [401, 403, 429, 500, 503]) {
+    await assert.rejects(requestScan({}, undefined, async () => ({ ok: false, status,
+      json: async () => { throw new Error('not JSON'); } })),
+    status === 401 ? /Authorization failed/ : status === 403 ? /killswitch/ : status === 429 ? /rate limit/ : new RegExp(`HTTP ${status}`));
+  }
+  await assert.rejects(requestScan({}, undefined, async () => ({ ok: false, status: 503,
+    json: async () => ({ detail: 'Engine startup has not completed' }) })), /startup/);
+  await assert.rejects(requestScan({}, undefined, async () => ({ ok: true, json: async () => ({ status: 'unknown' }) })), /Invalid scan acknowledgement/);
+  await assert.rejects(requestScan({}, undefined, async () => { throw new Error('Offline'); }), /Offline/);
+});
 
 test('unvalidated and legacy outputs do not claim calibrated probabilities', () => {
   assert.equal(probabilityEvidence({ prob_win: .63, probability_status: 'HEURISTIC_UNVALIDATED' }).text, '0.63');
@@ -35,11 +71,19 @@ test('snapshot freshness depends on the scan time, with explicit timezone and fu
 test('empty results distinguish initial load, failed refresh, scan failure, stale data and completed scans', () => {
   const scan = { last_scan_time: '2026-10-20T09:59:00Z' };
   assert.equal(emptyScanState('portfolio', null).title, 'Waiting for scan data');
-  assert.equal(emptyScanState('portfolio', scan, { error: 'HTTP 401' }, now).title, 'Scan data unavailable');
+  assert.equal(emptyScanState('portfolio', scan, { error: 'HTTP 401' }, now).title, 'Data unavailable');
   assert.equal(emptyScanState('portfolio', { ...scan, scan_error: 'Missing bars' }, {}, now).message, 'Missing bars');
   assert.equal(emptyScanState('portfolio', scan, {}, now + 3600000).title, 'No current scan results');
   assert.equal(emptyScanState('portfolio', scan, {}, now).title, 'No picks returned by this scan');
   assert.equal(emptyScanState('candidates', scan, {}, now).title, 'No candidates returned by this scan');
+});
+
+test('server recommendations distinguish unavailable data, limited coverage and a healthy empty scan', () => {
+  const previous = { last_scan_time: '2026-10-19T16:30:00+05:30', data_quality: { coverage: { usable: 382, requested: 500 } } };
+  assert.equal(emptyScanState('portfolio', { ...previous, recommendation_state: 'DATA_UNAVAILABLE' }, {}, now).title, 'Data unavailable');
+  assert.deepEqual(emptyScanState('portfolio', { ...previous, recommendation_state: 'PARTIAL_COVERAGE' }, {}, now),
+    { title: 'Partial coverage', message: '382 of 500 symbols usable' });
+  assert.equal(emptyScanState('portfolio', { ...previous, recommendation_state: 'NO_SETUP' }, {}, now).title, 'No setup');
 });
 
 test('fetch failures stay failures, including auth, network and invalid JSON bodies', async () => {

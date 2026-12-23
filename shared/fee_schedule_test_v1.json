@@ -1,0 +1,11 @@
+{
+  "fee_schedule_version": "fee_schedule_test_v1",
+  "rounding": "PER_FILL_ROUND_HALF_UP_PAISA",
+  "brokerage_flat_per_leg": "20.00",
+  "stt_sell_pct": "0.00025",
+  "exchange_txn_pct": "0.00000",
+  "sebi_fee_pct": "0.00000",
+  "stamp_duty_buy_pct": "0.00000",
+  "gst_pct": "0.18",
+  "gst_taxable_components": ["brokerage", "exchange_txn", "sebi_fee"]
+}

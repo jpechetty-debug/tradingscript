@@ -1,0 +1,186 @@
+{
+  "warmup_v1": {
+    "2026-11-20": {
+      "NSE_EQ_INE090A01021": {
+        "prior_close_adj": "1293.10",
+        "seed_atr_14": "6.6314",
+        "seed_ema_9": "1293.10",
+        "seed_ema_20": "1293.10",
+        "slots": {
+          "09:35": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:40": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:45": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          }
+        }
+      },
+      "NSE_EQ_INE009A01021": {
+        "prior_close_adj": "1504.00",
+        "seed_atr_14": "9.5460",
+        "seed_ema_9": "1504.00",
+        "seed_ema_20": "1504.00",
+        "slots": {
+          "09:35": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:40": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:45": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          }
+        }
+      },
+      "NSE_EQ_INE040A01034": {
+        "prior_close_adj": "1293.10",
+        "seed_atr_14": "6.6314",
+        "seed_ema_9": "1293.10",
+        "seed_ema_20": "1293.10",
+        "slots": {
+          "09:35": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:40": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:45": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          }
+        }
+      },
+      "NSE_EQ_INE238A01034": {
+        "prior_close_adj": "1293.10",
+        "seed_atr_14": "6.6314",
+        "seed_ema_9": "1293.10",
+        "seed_ema_20": "1293.10",
+        "slots": {
+          "09:35": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:40": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:45": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          }
+        }
+      },
+      "NSE_EQ_INE002A01018": {
+        "prior_close_adj": "1293.10",
+        "seed_atr_14": "6.6314",
+        "seed_ema_9": "1293.10",
+        "seed_ema_20": "1293.10",
+        "slots": {
+          "09:35": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:40": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:45": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          }
+        }
+      },
+      "NSE_EQ_INE467B01029": {
+        "prior_close_adj": "1293.10",
+        "seed_atr_14": "6.6314",
+        "seed_ema_9": "1293.10",
+        "seed_ema_20": "1293.10",
+        "slots": {
+          "09:35": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:40": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:45": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          }
+        }
+      },
+      "NSE_EQ_INE030A01027": {
+        "prior_close_adj": "1293.10",
+        "seed_atr_14": "6.6314",
+        "seed_ema_9": "1293.10",
+        "seed_ema_20": "1293.10",
+        "slots": {
+          "09:35": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:40": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:45": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          }
+        }
+      },
+      "NSE_EQ_INE397D01024": {
+        "prior_close_adj": "1293.10",
+        "seed_atr_14": "6.6314",
+        "seed_ema_9": "1293.10",
+        "seed_ema_20": "1293.10",
+        "slots": {
+          "09:35": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:40": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:45": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          }
+        }
+      },
+      "NSE_EQ_INE062A01020": {
+        "prior_close_adj": "1293.10",
+        "seed_atr_14": "6.6314",
+        "seed_ema_9": "1293.10",
+        "seed_ema_20": "1293.10",
+        "slots": {
+          "09:35": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 19
+          },
+          "09:40": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          },
+          "09:45": {
+            "mean_vol_20": "20000.0000",
+            "sample_count": 20
+          }
+        }
+      }
+    }
+  }
+}

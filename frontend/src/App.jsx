@@ -3,17 +3,19 @@ import Header from './components/Header';
 import RegimeBanner from './components/RegimeBanner';
 import PortfolioTable from './components/PortfolioTable';
 import CandidatesTable from './components/CandidatesTable';
+import ScanDecisions, { ScanSummary } from './components/ScanDecisions';
 import SectorRSGrid from './components/SectorRSGrid';
 import TradeLogHistory from './components/TradeLogHistory';
 import OverrideModal from './components/OverrideModal';
 import KillswitchModal from './components/KillswitchModal';
 import FactorAttributionModal from './components/FactorAttributionModal';
+import OpeningChecks from './components/OpeningChecks';
 import { Briefcase, Layers, PieChart, History, AlertCircle } from 'lucide-react';
 import { streamSse } from './sse';
 import EvidencePanel from './components/EvidencePanel';
-import { emptyScanState, fetchResource } from './evidence';
+import { AUTO_SCAN_MS, emptyScanState, fetchResource, openingWindowEnded, RECOMMENDATION_LABELS, requestScan } from './evidence';
 
-const RESOURCE_URLS = { status: '/api/status', scan: '/api/scan', sectors: '/api/sectors', trades: '/api/trades?limit=100', audit: '/api/evidence' };
+const RESOURCE_URLS = { status: '/api/status', scan: '/api/scan', sectors: '/api/sectors', trades: '/api/trades?limit=100', audit: '/api/evidence', news: '/api/news' };
 
 export default function App() {
   const [status, setStatus] = useState(null);
@@ -21,11 +23,16 @@ export default function App() {
   const [sectorsData, setSectorsData] = useState(null);
   const [tradesData, setTradesData] = useState(null);
   const [auditData, setAuditData] = useState(null);
+  const [newsData, setNewsData] = useState(null);
+  const [newsRefreshPending, setNewsRefreshPending] = useState(false);
+  const [newsRefreshError, setNewsRefreshError] = useState(null);
   const [requests, setRequests] = useState({});
   const [now, setNow] = useState(Date.now);
   const controllers = useRef({});
   const requestEpoch = useRef(0);
-  const batchRef = useRef(null);
+  const [scanRequestPending, setScanRequestPending] = useState(false);
+  const [scanRequestError, setScanRequestError] = useState(null);
+  const [autoScan, setAutoScan] = useState(false);
   const [activeTab, setActiveTab] = useState('portfolio');
   const [isOverrideModalOpen, setIsOverrideModalOpen] = useState(false);
   const [isKillswitchModalOpen, setIsKillswitchModalOpen] = useState(false);
@@ -48,12 +55,17 @@ export default function App() {
       requestEpoch.current += 1;
       Object.values(controllers.current).forEach(controller => controller.abort());
       controllers.current = {};
-      batchRef.current = null;
+      setScanRequestPending(false);
+      setScanRequestError(null);
+      setAutoScan(false);
       setStatus(null);
       setScanData(null);
       setSectorsData(null);
       setTradesData(null);
       setAuditData(null);
+      setNewsData(null);
+      setNewsRefreshPending(false);
+      setNewsRefreshError(null);
       setRequests({});
       setSelectedTickerFactors(null);
       setIsSseConnected(false);
@@ -62,10 +74,10 @@ export default function App() {
     sessionStorage.setItem('sovereign_api_key', val);
   };
 
-  const showToast = (msg) => {
+  const showToast = useCallback((msg) => {
     setErrorToast(msg);
     setTimeout(() => setErrorToast(null), 5000);
-  };
+  }, []);
 
   const getAuthHeaders = useCallback(() => {
     const keyToSend = apiKey || (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? 'sovereign-dev-secret-key' : '');
@@ -77,7 +89,7 @@ export default function App() {
     controllers.current[name]?.abort();
     const controller = new AbortController();
     controllers.current[name] = controller;
-    const setters = { status: setStatus, scan: setScanData, sectors: setSectorsData, trades: setTradesData, audit: setAuditData };
+    const setters = { status: setStatus, scan: setScanData, sectors: setSectorsData, trades: setTradesData, audit: setAuditData, news: setNewsData };
     try {
       const data = await fetchResource(RESOURCE_URLS[name], getAuthHeaders(), controller.signal);
       if (controller.signal.aborted || epoch !== requestEpoch.current) return;
@@ -94,14 +106,9 @@ export default function App() {
   const fetchStatus = useCallback(() => refreshResource('status'), [refreshResource]);
   const fetchScan = useCallback(() => refreshResource('scan'), [refreshResource]);
   const refreshAll = useCallback(async () => {
-    if (batchRef.current) return;
-    const batch = {};
-    batchRef.current = batch;
-    try {
-      await Promise.all(Object.keys(RESOURCE_URLS).map(refreshResource));
-    } finally {
-      if (batchRef.current === batch) batchRef.current = null;
-    }
+    // A completion event supersedes an in-flight poll instead of being skipped.
+    // refreshResource aborts the older requests and ignores their late responses.
+    await Promise.all(Object.keys(RESOURCE_URLS).map(refreshResource));
   }, [refreshResource]);
 
   useEffect(() => {
@@ -109,7 +116,6 @@ export default function App() {
     return () => {
       clearInterval(timer);
       Object.values(controllers.current).forEach(controller => controller.abort());
-      batchRef.current = null;
     };
   }, []);
 
@@ -141,9 +147,11 @@ export default function App() {
         } else if (event === 'scan_completed') {
           setStatus(prev => prev ? { ...prev, is_scanning: false } : { is_scanning: false });
           refreshAll();
-          showToast(`Scan complete: ${data?.portfolio_count || 0} picks, ${data?.candidates_count || 0} candidates.`);
+          showToast(RECOMMENDATION_LABELS[data?.recommendation_state]
+            || `Scan complete: ${data?.portfolio_count || 0} picks, ${data?.candidates_count || 0} candidates.`);
         } else if (event === 'scan_failed' || event === 'scan_cancelled') {
           setStatus(prev => prev ? { ...prev, is_scanning: false } : { is_scanning: false });
+          refreshAll();
           showToast(`Scan stopped: ${data?.error || 'Unknown error'}`);
         } else if (event === 'killswitch_engaged') {
           setStatus(prev => prev ? { ...prev, killswitch_active: true } : { killswitch_active: true });
@@ -178,39 +186,55 @@ export default function App() {
       if (controller) controller.abort();
       if (reconnectTimer) clearTimeout(reconnectTimer);
     };
-  }, [getAuthHeaders, refreshAll]);
+  }, [getAuthHeaders, refreshAll, showToast]);
+
+  const handleRefreshNews = useCallback(async () => {
+    if (newsRefreshPending) return;
+    setNewsRefreshPending(true);
+    setNewsRefreshError(null);
+    try {
+      const response = await fetch('/api/news/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({ include_surveillance: true }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || `News refresh failed (${response.status})`);
+      }
+      const data = await response.json();
+      setNewsData(data);
+      showToast(`News check complete: ${data.summary?.review_count || 0} REVIEW, ${data.summary?.pass_count || 0} PASS.`);
+    } catch (err) {
+      setNewsRefreshError(err.message || 'News refresh failed');
+    } finally {
+      setNewsRefreshPending(false);
+    }
+  }, [getAuthHeaders, newsRefreshPending, showToast]);
 
   // Trigger scan handler
-  const handleTriggerScan = async () => {
-    const keyToSend = apiKey || (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? 'sovereign-dev-secret-key' : '');
+  const handleTriggerScan = useCallback(async () => {
+    if (controllers.current.trigger) return;
+    const epoch = requestEpoch.current;
+    const controller = new AbortController();
+    controllers.current.trigger = controller;
+    setScanRequestPending(true);
+    setScanRequestError(null);
     try {
-      const res = await fetch('/api/scan/trigger', {
-        method: 'POST',
-        headers: {
-          'X-API-Key': keyToSend,
-        },
-      });
-      if (res.status === 401) {
-        showToast('Unauthorized: Invalid X-API-Key. Please verify the API_KEY set in your .env or modal.');
-        return;
-      }
-      if (res.status === 403) {
-        showToast('Forbidden: Emergency Killswitch is active.');
-        return;
-      }
-      if (res.status === 429) {
-        showToast('Rate Limit Exceeded: Please wait before re-triggering.');
-        return;
-      }
-      const data = await res.json();
-      if (data.status === 'already_running') {
-        showToast('Scan is already in progress.');
-      }
-      fetchStatus();
+      const data = await requestScan(getAuthHeaders(), controller.signal);
+      if (controller.signal.aborted || epoch !== requestEpoch.current) return;
+      setStatus(prev => ({ ...prev, is_scanning: true }));
+      showToast(data.status === 'already_running' ? 'Scan is already in progress.' : 'Fresh scan requested. Waiting for completion.');
+      refreshAll();
     } catch (e) {
-      showToast(`Scan Trigger Error: ${e.message}`);
+      if (controller.signal.aborted || epoch !== requestEpoch.current) return;
+      setScanRequestError(e.message || 'Scan request failed');
+      showToast(`Scan request failed: ${e.message}`);
+    } finally {
+      if (controllers.current.trigger === controller) delete controllers.current.trigger;
+      if (epoch === requestEpoch.current) setScanRequestPending(false);
     }
-  };
+  }, [getAuthHeaders, refreshAll, showToast]);
 
   // Regime override handler
   const handleSaveOverride = async (regimeVal, keyVal) => {
@@ -258,8 +282,31 @@ export default function App() {
     if (keyVal === apiKey) fetchStatus();
   };
 
-  const isScanning = status?.is_scanning || false;
+  const isScanning = Boolean(status?.is_scanning || scanRequestPending);
   const isKilled = Boolean(status?.killswitch_active);
+  const showRecommendations = !requests.scan?.error
+    && ['PICKS_AVAILABLE', 'PARTIAL_COVERAGE', 'NO_SETUP', 'NO_ACTIVE_PICKS'].includes(scanData?.recommendation_state);
+  const portfolio = showRecommendations ? (scanData?.portfolio || []).filter(row => !openingWindowEnded(row.opening_check, now)) : [];
+  const candidates = showRecommendations ? (scanData?.candidates || []).filter(row => !openingWindowEnded(row.opening_check, now)) : [];
+  const inspectedTicker = selectedTickerFactors
+    && [...portfolio, ...candidates].find(row => row.ticker === selectedTickerFactors.ticker);
+
+  useEffect(() => {
+    if (selectedTickerFactors && !inspectedTicker) setSelectedTickerFactors(null);
+  }, [selectedTickerFactors, inspectedTicker]);
+
+  const nextExpiry = Math.min(...portfolio.map(row => Date.parse(row.opening_check?.expires_at)).filter(Number.isFinite));
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, nextExpiry - Date.now()));
+    return () => clearTimeout(timer);
+  }, [nextExpiry]);
+
+  useEffect(() => {
+    if (!autoScan || isScanning || isKilled) return;
+    const timer = setInterval(handleTriggerScan, AUTO_SCAN_MS);
+    return () => clearInterval(timer);
+  }, [autoScan, isScanning, isKilled, handleTriggerScan]);
 
   return (
     <div className="dashboard-container">
@@ -300,80 +347,97 @@ export default function App() {
         setApiKey={handleApiKeyChange}
       />
 
-      <EvidencePanel scan={scanData} audit={auditData} requests={requests} now={now} />
+      {/* Market Regime Tape — Compact High-Contrast Strip */}
+      <RegimeBanner regime={scanData?.regime || scanData?.regime_info}
+        scanTime={scanData?.last_scan_time} scanError={scanData?.scan_error}
+        dataQuality={scanData?.data_quality} recommendationState={scanData?.recommendation_state}
+        requestError={requests.scan?.error} isScanning={isScanning} now={now} />
 
-      {/* Market Regime Overview */}
-      <RegimeBanner regime={scanData?.regime || scanData?.regime_info || status?.last_known_regime || status?.regime_tracker} />
-
-      {/* Navigation Tabs */}
-      <div style={{
-        display: 'flex',
-        gap: '10px',
-        borderBottom: '1px solid var(--border)',
-        marginBottom: '24px',
-        overflowX: 'auto',
-        paddingBottom: '2px'
-      }}>
+      {/* Picks-First Underlined Command Tabs */}
+      <nav className="command-tabs desk-stage-3" aria-label="Scanner sections">
         <button
+          type="button"
           onClick={() => setActiveTab('portfolio')}
-          className={`btn ${activeTab === 'portfolio' ? 'primary' : ''}`}
-          style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+          className={`command-tab ${activeTab === 'portfolio' ? 'active' : ''}`}
         >
-          <Briefcase size={14} />
-          <span>PORTFOLIO PICKS ({scanData?.portfolio?.length || 0})</span>
+          <Briefcase size={13} />
+          <span>Portfolio Picks</span>
+          <span className="command-tab-count">{portfolio.length}</span>
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('candidates')}
-          className={`btn ${activeTab === 'candidates' ? 'primary' : ''}`}
-          style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+          className={`command-tab ${activeTab === 'candidates' ? 'active' : ''}`}
         >
-          <Layers size={14} />
-          <span>SCREENED CANDIDATES ({scanData?.candidates?.length || 0})</span>
+          <Layers size={13} />
+          <span>Candidates</span>
+          <span className="command-tab-count">{candidates.length}</span>
         </button>
 
         <button
+          type="button"
+          onClick={() => setActiveTab('decisions')}
+          className={`command-tab ${activeTab === 'decisions' ? 'active' : ''}`}
+        >
+          <span>Scan Decisions</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('sectors')}
-          className={`btn ${activeTab === 'sectors' ? 'primary' : ''}`}
-          style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+          className={`command-tab ${activeTab === 'sectors' ? 'active' : ''}`}
         >
-          <PieChart size={14} />
-          <span>SECTOR MOMENTUM</span>
+          <PieChart size={13} />
+          <span>Sector Momentum</span>
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab('trades')}
-          className={`btn ${activeTab === 'trades' ? 'primary' : ''}`}
-          style={{ borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }}
+          className={`command-tab ${activeTab === 'trades' ? 'active' : ''}`}
         >
-          <History size={14} />
-          <span>TRADE EXECUTION LOGS ({tradesData?.count || 0})</span>
+          <History size={13} />
+          <span>Trade Log</span>
+          <span className="command-tab-count">{tradesData?.count || 0}</span>
         </button>
-      </div>
+      </nav>
 
-      {/* Active Tab View */}
-      <main>
+      {/* Active Tab View — Above the Fold */}
+      <main id="dashboard-tab-content" className="desk-stage-3">
         {activeTab === 'portfolio' && (
-          <PortfolioTable 
-            emptyState={emptyScanState('portfolio', scanData, requests.scan, now)}
-            portfolio={scanData?.portfolio} 
-            onInspectFactors={(item) => setSelectedTickerFactors(item)}
-          />
+          <>
+            <OpeningChecks checks={requests.scan?.error ? [] : scanData?.opening_checks} now={now} />
+            <PortfolioTable
+              emptyState={emptyScanState('portfolio', scanData, requests.scan, now)}
+              portfolio={portfolio}
+              onInspectFactors={(item) => setSelectedTickerFactors(item)}
+            />
+          </>
         )}
         {activeTab === 'candidates' && (
           <CandidatesTable 
             emptyState={emptyScanState('candidates', scanData, requests.scan, now)}
-            candidates={scanData?.candidates} 
+            candidates={candidates}
             onInspectFactors={(item) => setSelectedTickerFactors(item)}
           />
         )}
         {activeTab === 'sectors' && (
           <SectorRSGrid sectorsData={sectorsData} />
         )}
+        {activeTab === 'decisions' && <ScanDecisions report={scanData?.decision_report} />}
         {activeTab === 'trades' && (
           <TradeLogHistory tradesData={tradesData} />
         )}
       </main>
+
+      {/* Collapsible 5-Column Evidence, Research & News Dock */}
+      <EvidencePanel scan={scanData} audit={auditData} news={newsData} requests={requests} now={now}
+        isScanning={isScanning} isKilled={isKilled} onRescan={handleTriggerScan}
+        onRefreshNews={handleRefreshNews} isRefreshingNews={newsRefreshPending} newsError={newsRefreshError}
+        scanRequestError={scanRequestError} autoScan={autoScan} onAutoScanChange={setAutoScan} />
+
+      <ScanSummary scan={scanData} refreshError={requests.scan?.error} onInspect={() => setActiveTab('decisions')} />
 
       {/* Regime Override Modal */}
       <OverrideModal
@@ -395,9 +459,9 @@ export default function App() {
 
       {/* 7-Factor Signal Attribution Modal */}
       <FactorAttributionModal
-        isOpen={Boolean(selectedTickerFactors)}
+        isOpen={Boolean(inspectedTicker)}
         onClose={() => setSelectedTickerFactors(null)}
-        tickerData={selectedTickerFactors}
+        tickerData={inspectedTicker}
       />
     </div>
   );

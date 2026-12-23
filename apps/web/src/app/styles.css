@@ -1,0 +1,276 @@
+@import "tailwindcss";
+:root {
+  color-scheme: dark;
+  font-family: Inter, "Segoe UI", sans-serif;
+  background: #0a1419;
+  color: #e1edec;
+  font-size: 15px;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 1580px;
+  margin: auto;
+  padding: 0 clamp(16px, 4vw, 68px) 64px;
+}
+header,
+.title,
+.row,
+.status,
+.controls,
+nav,
+.inputs,
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+header,
+.title,
+.row {
+  justify-content: space-between;
+}
+header {
+  min-height: 76px;
+  border-bottom: 1px solid #304047;
+}
+.brand {
+  font-size: 21px;
+  font-weight: 650;
+  letter-spacing: -0.06em;
+}
+.brand span {
+  color: #687f83;
+  padding: 0 4px;
+}
+.brand i {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  background: #68dec0;
+  margin-right: 10px;
+  border-radius: 3px;
+}
+nav {
+  gap: 22px;
+}
+nav a[aria-current],
+a:hover {
+  color: #75e5c8;
+}
+nav a {
+  text-decoration: none;
+}
+a {
+  color: #a0c7c2;
+}
+h1 {
+  font-size: clamp(30px, 3.4vw, 52px);
+  letter-spacing: -0.055em;
+  line-height: 1.1;
+  margin: 8px 0;
+}
+h2 {
+  font-size: 19px;
+  letter-spacing: -0.035em;
+  margin: 0 0 12px;
+}
+.title {
+  padding: 30px 0 18px;
+}
+small,
+label,
+dt,
+time {
+  font-size: 12px;
+  color: #a3b9be;
+}
+small {
+  text-transform: none;
+}
+.controls {
+  align-items: end;
+}
+.status {
+  padding: 16px 0;
+  color: #a9bcc1;
+  font-size: 13px;
+}
+.status b {
+  color: #7fe5c8;
+  text-transform: capitalize;
+}
+.panel {
+  background: #101c22;
+  border: 1px solid #2b3c43;
+  border-radius: 10px;
+  padding: 20px;
+  min-width: 0;
+}
+.split {
+  display: grid;
+  grid-template-columns: minmax(180px, 25%) minmax(0, 1fr);
+  gap: 14px;
+}
+.details {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-top: 14px;
+}
+.chart {
+  overflow: hidden;
+  height: 280px;
+  width: 100%;
+}
+p {
+  color: #adc0c4;
+}
+.panel + .panel {
+  margin-top: 14px;
+}
+.details > .panel {
+  margin: 0;
+  align-self: start;
+}
+.setup {
+  display: grid;
+  width: 100%;
+  text-align: left;
+  margin-top: 8px;
+  gap: 3px;
+}
+.setup span {
+  font-size: 12px;
+}
+.setup[aria-pressed="true"],
+.tabs [aria-pressed="true"] {
+  border-color: #5fcdb0;
+  background: #173b35;
+}
+input,
+select,
+button {
+  font: inherit;
+  border-radius: 5px;
+  border: 1px solid #3a5057;
+  background: #18272e;
+  color: #e6f3f0;
+  padding: 9px 12px;
+  max-width: 100%;
+}
+button {
+  cursor: pointer;
+  font-weight: 600;
+}
+button:disabled {
+  opacity: 0.55;
+}
+button.primary {
+  background: #7be4c6;
+  border-color: #7be4c6;
+  color: #102820;
+}
+label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.inputs > * {
+  flex: 1;
+  min-width: 90px;
+}
+.login {
+  max-width: 390px;
+  margin: 12vh auto;
+  display: grid;
+  gap: 16px;
+}
+.event {
+  display: grid;
+  grid-template-columns: 75px minmax(120px, 1fr) 2fr;
+  gap: 12px;
+  border-top: 1px solid #2b3c43;
+  padding: 9px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.tabs {
+  margin-bottom: 14px;
+}
+.tabs button {
+  text-transform: capitalize;
+}
+dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 7px 12px;
+  margin: 14px 0 0;
+}
+dl > div {
+  display: contents;
+}
+dd {
+  margin: 0;
+  text-align: right;
+  font:
+    13px ui-monospace,
+    monospace;
+}
+.metrics {
+  display: flex;
+  gap: 30px;
+  flex-wrap: wrap;
+  margin: 16px 0;
+}
+.metrics strong {
+  display: block;
+  font-size: 24px;
+}
+.metrics > div:first-child strong {
+  color: #7be4c6;
+}
+p[role="alert"] {
+  color: #ffb69c;
+}
+@media (max-width: 760px) {
+  .split,
+  .details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .title {
+    align-items: start;
+  }
+  .title label,
+  .controls label {
+    width: 100%;
+  }
+  .panel {
+    padding: 15px;
+  }
+  .chart {
+    height: 230px;
+  }
+  header {
+    gap: 10px;
+    padding: 12px 0;
+  }
+  nav {
+    gap: 12px;
+    font-size: 13px;
+  }
+  .event {
+    grid-template-columns: 60px 1fr;
+  }
+  .event small {
+    grid-column: 1/-1;
+  }
+  .controls {
+    gap: 8px;
+  }
+}

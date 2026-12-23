@@ -69,7 +69,9 @@ def test_app_instances_isolate_state_database_scans_and_events(tmp_path, monkeyp
 
     def scan(**kwargs):
         captured.append((kwargs["services"].persistence.db.db_path, kwargs["regime_override"]))
-        return [], [], None
+        from core.config import MarketRegimeType
+        from core.regime import MarketRegime
+        return [], [], MarketRegime(MarketRegimeType.RANGE, .5, 18., 1., .55, True)
 
     monkeypatch.setattr(server.svm, "run_scan", scan)
     headers = {"X-API-Key": "isolated-test-key"}

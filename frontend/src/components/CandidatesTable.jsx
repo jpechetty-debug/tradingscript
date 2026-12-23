@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import ProbabilityEvidence, { StrategyEvidence } from './ProbabilityEvidence';
+import DailyCandleEvidence from './DailyCandleEvidence';
+import { DecisionReason } from './ScanDecisions';
 import { emptyScanState, probabilityEvidence } from '../evidence';
 import { Search, Layers, BarChart2, TrendingUp, TrendingDown, Clock, Zap } from 'lucide-react';
 import { getTradeAction, getTradeHorizon } from './PortfolioTable';
@@ -231,6 +233,8 @@ export default function CandidatesTable({ candidates, onInspectFactors, emptySta
                       )}
                     </div>
                     <StrategyEvidence item={item} />
+                    <DailyCandleEvidence candle={item.daily_candle} />
+                    <DecisionReason decision={item.decision} />
                   </td>
                   <td>
                     {isBuy ? (
